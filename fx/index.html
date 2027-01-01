@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://mall-dashboard.alaanasser.workers.dev; form-action 'self'; base-uri 'none'; img-src 'self' data:">
+<title>تحويل دفعات الدولار إلى الجنيه</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="fx.css?v=2cc61bef">
+</head>
+<body>
+<div id="bar">Lease Accounting</div>
+<header><h1 id="title"></h1><span id="bu"></span><span id="mode" class="chip" hidden></span><span class="gap"></span><span id="read"></span><button id="refresh" type="button" class="quiet" hidden></button><button id="lang" type="button" class="quiet"></button><button id="out" type="button" class="quiet" hidden></button></header>
+<form id="login" hidden><h2 id="login-title"></h2><label><span id="user-name"></span><input id="user" autocomplete="username" autocapitalize="none" spellcheck="false" dir="ltr" required></label><label><span id="pass-name"></span><input id="pass" type="password" autocomplete="current-password" dir="ltr" required></label><p id="login-why" class="bad" role="alert"></p><button id="go" class="main"></button></form>
+<main id="work" hidden>
+  <div id="old" class="warn" role="alert" hidden></div>
+  <div class="tools"><label><span id="until-name"></span><input id="until" type="date"></label><label><span id="lease-name"></span><select id="lease"></select></label><div id="states" class="seg" role="group"></div></div>
+  <div class="scroll"><table><thead id="head"></thead><tbody id="rows"></tbody></table><p id="empty" hidden></p></div>
+</main>
+<footer id="foot" hidden><div id="sum" role="status"></div><div class="acts"><button id="make" type="button" class="quiet" disabled></button><button id="approve" type="button" disabled></button><button id="convert" type="button" class="main" disabled></button></div></footer>
+<dialog id="ask" aria-labelledby="ask-title"></dialog>
+<dialog id="run" aria-labelledby="run-title"></dialog>
+<script type="module" src="app.js?v=2cc61bef"></script>
+</body>
+</html>

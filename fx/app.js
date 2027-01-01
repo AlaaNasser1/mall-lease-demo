@@ -1,0 +1,131 @@
+// The screen: it shows the preview, takes a rate typed by hand, asks for a clear yes, and shows each step of a run on Fusion. The rules are in rules.js, the steps in run.js, and the server is behind client.js.
+import { T } from './strings.js?v=2cc61bef';
+import * as R from './rules.js?v=2cc61bef';
+import * as Run from './run.js?v=2cc61bef';
+import { csv, zip, CSV_NAME } from './fbdi.js?v=2cc61bef';
+import { api, leave, signedIn, signIn, signOut, store } from './client.js?v=2cc61bef';
+import { kind } from './model.js?v=2cc61bef';
+
+const $ = (id) => document.getElementById(id), h = (tag, props = {}, ...kids) => { const e = document.createElement(tag); for (const [k, v] of Object.entries(props)) { if (v == null || v === false) continue; if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (k === 'class') e.className = v; else e.setAttribute(k, v === true ? '' : v); } e.append(...kids.flat().filter((x) => x != null && x !== false && x !== '')); return e; };
+const ltr = (s) => h('bdi', { dir: 'ltr' }, String(s)), money = (n) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), rateText = (n) => n.toLocaleString('en-US', { maximumFractionDigits: 6, useGrouping: false });
+const ask = new URLSearchParams(location.search), now = new Date(), today = ask.get('today') || `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`, monthEnd = new Date(Date.UTC(+today.slice(0, 4), +today.slice(5, 7), 0)).toISOString().slice(0, 10);
+const S = { lang: store.get('lang') || 'ar', sample: ask.has('demo'), data: null, rows: [], typed: {}, text: {}, pick: {}, until: monthEnd, lease: '', state: 'all', files: {}, why: '', busy: false, running: false }, cells = new Map();
+const t = () => T[S.lang], day = (s) => new Date(s + 'T00:00:00Z').toLocaleDateString(S.lang === 'ar' ? 'ar-EG-u-nu-latn' : 'en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+
+const near = () => S.rows.filter((r) => r.due <= S.until && (!S.lease || r.lease === S.lease));
+// A payment that is on hold already is selected by itself, unless it was sent or is in a file. One that must be held first is only selected by a person.
+const picked = (r) => R.canSend(r) && (S.pick[r.id] ?? (r.state === 'ready' && !S.files[r.id])), chosen = () => near().filter(picked), waiting = () => R.approvals(S.data, near());
+
+// ---- one payment ----
+function rateInfo(r) {
+  const s = t(), from = (p) => [ltr(rateText(p.rate)), ` (${s.source[p.source]})`], last = r.last && [`${s.last} `, ltr(rateText(r.last.rate)), ` ${s.on} ${day(r.last.date)}`];
+  if (r.by) return ['–'];
+  if (S.typed[r.id] === 0) return [h('small', { class: 'bad' }, s.wrong)];
+  if (r.source === 'manual') return [h('div', {}, h('span', { class: 'manual' }, s.source.manual)), h('small', {}, s.original + ' ', r.proposed ? from(r.proposed) : s.noOriginal), !r.proposed && last && h('small', {}, last), r.far && h('small', { class: 'bad' }, s.far), h('button', { type: 'button', class: 'quiet', onclick: () => reset(r.id) }, r.proposed ? s.reset : s.clear)];
+  return r.proposed ? [h('small', {}, s.source[r.proposed.source])] : [h('small', {}, s.noOriginal), last && h('small', {}, last)];
+}
+const stateInfo = (r) => { const f = S.files[r.id]; return [h('span', { class: 'tag ' + r.state }, t().state[r.state]), r.issues.map((i) => h('small', {}, t().issue[i])), r.by && h('small', {}, t().by + ' ', ltr(r.by.number), r.sure ? '' : ` (${t().byGuess})`), f && !r.by && h('small', {}, `${f.sent ? t().sent : t().file} ${day(f.day)}`)]; };
+function row(r) {
+  const s = t(), name = `${s.col.lease} ${r.lease}، ${r.number}`, box = h('input', { type: 'checkbox', 'aria-label': `${s.pick}، ${name}`, onchange: () => { S.pick[r.id] = box.checked; totals(); } });
+  const rate = r.by ? null : h('input', { type: 'text', inputmode: 'decimal', autocomplete: 'off', 'aria-label': `${s.col.rate}، ${name}`, oninput: () => type(r.id, rate.value), onchange: () => { if (!rate.value.trim()) show(r.id, true); } });
+  const c = { box, rate, info: h('div'), egp: h('td', { class: 'num' }), state: h('td') }; cells.set(r.id, c);
+  const e = h('tr', {}, h('td', {}, box), h('td', {}, h('b', {}, r.leaseName || r.customer), h('small', { class: 'nowrap' }, ltr(r.lease), r.unit && ' · ', r.unit && ltr(r.unit))), h('td', { class: 'nowrap' }, day(r.due)), h('td', {}, s.kind[kind(r)], h('small', {}, ltr(r.number))), h('td', { class: 'num' }, ltr(money(r.amount))), h('td', { class: 'rate' }, rate, c.info), c.egp, h('td', {}, r.template ? ltr(r.template) : '–'), c.state);
+  show(r.id, true); return e;
+}
+// Only the parts that depend on the rate are written again, so a click that follows the typing never lands on a part that is gone.
+function show(id, value) {
+  const r = S.rows.find((x) => x.id === id), c = cells.get(id); if (!c) return;
+  c.box.disabled = !R.canSend(r); c.box.checked = picked(r); if (c.rate) { if (value) c.rate.value = S.text[id] ?? (r.rate ? rateText(r.rate) : ''); if (S.typed[id] === 0) c.rate.setAttribute('aria-invalid', 'true'); else c.rate.removeAttribute('aria-invalid'); }
+  c.info.replaceChildren(...rateInfo(r).filter(Boolean)); c.egp.replaceChildren(r.pounds ? h('b', {}, ltr(money(r.pounds))) : '–'); c.state.replaceChildren(...stateInfo(r).flat().filter(Boolean));
+}
+function type(id, text) { const x = R.typedRate(text); if (x.wrong) { S.typed[id] = 0; S.text[id] = text; } else if (x.rate) { S.typed[id] = x.rate; S.text[id] = text; } else { delete S.typed[id]; delete S.text[id]; } S.rows = R.preview(S.data, S.typed); show(id); totals(); }
+function reset(id) { delete S.typed[id]; delete S.text[id]; S.rows = R.preview(S.data, S.typed); show(id, true); totals(); cells.get(id).rate.focus(); }
+
+// ---- the frame around them ----
+function totals() {
+  const s = t(), list = near(), on = chosen(), count = (k) => k === 'all' ? list.length : list.filter((r) => r.state === k).length;
+  const have = [...$('states').children]; Object.keys(s.state).forEach((k, i) => { const b = have[i]; b.textContent = s.state[k]; b.append(h('b', {}, String(count(k)))); b.setAttribute('aria-pressed', String(S.state === k)); });
+  $('sum').replaceChildren(...(on.length ? [h('b', {}, s.count(on.length)), h('span', {}, h('b', {}, ltr(money(R.total(on, (r) => r.amount)))), ' ' + s.usd), h('span', {}, h('b', {}, ltr(money(R.total(on, (r) => r.pounds)))), ' ' + s.egp)] : [s.none]));
+  const bu = !!S.data?.bu.name; $('make').disabled = !bu || !on.some((r) => r.state === 'ready'); $('convert').disabled = S.sample || S.busy || !bu || !on.length; $('approve').disabled = S.sample || S.busy || !waiting().length;
+  const all = $('all'), ready = list.filter((r) => r.state === 'ready'), sure = ready.filter(picked); if (all) { all.disabled = !ready.length; all.checked = !!ready.length && sure.length === ready.length; all.indeterminate = sure.length > 0 && sure.length < ready.length; }
+}
+function draw() {
+  const s = t(), open = !!S.data, me = signedIn(), word = (o) => { for (const [id, x] of Object.entries(o)) $(id).textContent = x; };
+  document.documentElement.lang = S.lang; document.documentElement.dir = s.dir; document.title = s.title; $('lang').lang = S.lang === 'ar' ? 'en' : 'ar';
+  word({ title: s.title, lang: s.other, out: s.out, refresh: s.refresh, make: s.make, convert: s.convert, approve: s.approve, 'until-name': s.until, 'lease-name': s.lease, 'login-title': s.login.title, 'user-name': s.login.user, 'pass-name': s.login.pass, go: S.busy ? s.login.busy : s.login.go, 'login-why': S.why ? s.why[S.why] || s.why.fault : '', mode: s.sample });
+  const reading = !open && (!!me || S.sample) && S.busy; $('login').hidden = open || reading || S.sample || (!!me && !!S.why && S.why !== 'ended'); $('go').disabled = S.busy; $('out').hidden = S.sample || !me; $('refresh').hidden = S.sample || !me; $('refresh').disabled = S.busy; $('mode').hidden = !S.sample;
+  $('work').hidden = !$('login').hidden; $('foot').hidden = !open; $('bu').textContent = S.data?.bu.name || ''; $('read').textContent = open && S.data.readAt ? `${s.read} ${new Date(S.data.readAt).toLocaleTimeString(S.lang === 'ar' ? 'ar-EG-u-nu-latn' : 'en-GB', { hour: 'numeric', minute: '2-digit' })}` : '';
+  document.querySelector('.tools').hidden = !open; document.querySelector('.scroll table').hidden = !open; old();
+  if (!open) { $('empty').hidden = false; $('empty').textContent = reading ? s.reading : S.why ? s.why[S.why] || s.why.fault : ''; return; }
+  $('until').value = S.until; const leases = new Map(S.data.dollars.map((d) => [d.lease, d.leaseName || d.customer])); $('lease').replaceChildren(h('option', { value: '' }, s.allLeases), ...[...leases].sort().map(([n, name]) => h('option', { value: n, selected: n === S.lease }, n === name ? n : `${n} · ${name}`)));
+  $('states').replaceChildren(...Object.keys(s.state).map((k) => h('button', { type: 'button', onclick: () => { S.state = k; draw(); [...$('states').children][Object.keys(s.state).indexOf(k)].focus(); } })));
+  $('head').replaceChildren(h('tr', {}, h('th', {}, h('input', { id: 'all', type: 'checkbox', 'aria-label': s.pickAll, onchange: (e) => { for (const r of near()) if (r.state === 'ready') S.pick[r.id] = e.target.checked; for (const r of near()) show(r.id); totals(); } })), Object.entries(s.col).map(([k, v]) => h('th', { class: k === 'usd' || k === 'egp' ? 'num' : null }, v))));
+  const list = near().filter((r) => S.state === 'all' || r.state === S.state); cells.clear(); $('rows').replaceChildren(...list.map(row)); $('empty').hidden = !!list.length; $('empty').textContent = s.empty; totals();
+}
+function take(data) { S.data = data; S.rows = R.preview(data, S.typed); S.why = ''; }
+async function read() {
+  S.busy = true; draw(); try { take(await api.read()); } catch (e) { S.why = e.why; if (e.why === 'ended') { signOut(); S.data = null; } else if (S.data) { S.busy = false; draw(); $('read').textContent = t().why[e.why] || t().why.fault; return; } } S.busy = false; draw();
+}
+
+// ---- before anything happens: a clear look at what will be done ----
+function look(title, kids, go, act) {
+  const s = t(), box = $('ask'); box.replaceChildren(h('h2', { id: 'ask-title' }, title), ...kids.flat().filter(Boolean), h('div', { class: 'end' }, go && h('button', { type: 'button', class: 'main', onclick: () => { box.close(); act(); } }, go), h('button', { type: 'button', onclick: () => box.close() }, s.cancel)));
+  box.showModal();
+}
+const head = (keys) => h('thead', {}, h('tr', {}, keys.map((k) => h('th', { class: k === 'usd' || k === 'egp' ? 'num' : null }, t().col[k])))), account = () => h('p', { class: 'as' }, t().as + ' ', ltr(signedIn()?.user || ''));
+function table(on) {
+  const s = t(), manual = on.filter((r) => r.source === 'manual');
+  return h('div', { class: 'list' }, h('table', {}, head(['lease', 'due', 'item', 'usd', 'rate', 'egp', 'template']),
+    h('tbody', {}, on.map((r) => h('tr', {}, h('td', {}, ltr(r.lease), h('small', {}, r.leaseName || r.customer)), h('td', { class: 'nowrap' }, day(r.due)), h('td', {}, s.kind[kind(r)], h('small', {}, ltr(r.number))), h('td', { class: 'num' }, ltr(money(r.amount))), h('td', {}, ltr(rateText(r.rate)), r.source === 'manual' && h('small', {}, h('span', { class: 'manual' }, s.source.manual)), r.source === 'manual' && h('small', {}, s.original + ' ', r.proposed ? ltr(rateText(r.proposed.rate)) : s.noOriginal), r.far && h('small', { class: 'bad' }, s.far)), h('td', { class: 'num' }, ltr(money(r.pounds))), h('td', {}, ltr(r.template))))),
+    h('tfoot', {}, h('tr', {}, h('td', { colspan: 3 }, `${s.total}: ${s.count(on.length)}`), h('td', { class: 'num' }, ltr(money(R.total(on, (r) => r.amount)))), h('td', {}, manual.length ? s.manualCount(manual.length) : ''), h('td', { class: 'num' }, ltr(money(R.total(on, (r) => r.pounds)))), h('td')))));
+}
+const againNote = (on) => { const n = on.filter((r) => S.files[r.id]).length; return n && h('p', { class: 'warn' }, t().again(n)); };
+function askConvert() {
+  const s = t(), on = chosen(), holds = R.holdPlan(on, S.rows), sum = R.total(on, (r) => r.pounds);
+  look(s.ask.convert, [table(on), holds.length && h('p', {}, h('b', {}, s.ask.holds), ...holds.map((x) => h('small', {}, h('br'), ltr(x.lease), ` · ${day(x.due)}`, x.along.length ? ` · ${s.ask.along(x.along.join('، '))}` : ''))), againNote(on), account()], s.ask.goConvert(on.length, money(sum)), () => go('convert', Run.convertSteps(on, S.rows), (o) => Run.convert({ ...o, chosen: on, typed: { ...S.typed } }), on, sum));
+}
+function askApprove() {
+  const s = t(), all = waiting(), off = new Set(all.filter((x) => x.inTheWay.length).map((x) => x.key)), on = () => all.filter((x) => !off.has(x.key));
+  const button = () => { const list = on(), n = list.flatMap((x) => x.made).length, b = $('ask').querySelector('.end .main'); b.textContent = s.ask.goApprove(n, money(R.total(list, (x) => x.pounds))); b.disabled = !n; };
+  look(s.ask.approve, [h('div', { class: 'list' }, h('table', {}, h('thead', {}, h('tr', {}, h('th'), h('th', {}, s.col.lease), h('th', {}, s.col.due), h('th', {}, s.ask.made), h('th', { class: 'num' }, s.col.egp))),
+    h('tbody', {}, all.map((x) => h('tr', {}, h('td', {}, h('input', { type: 'checkbox', checked: !off.has(x.key), disabled: !!x.inTheWay.length, 'aria-label': `${s.col.lease} ${x.lease}، ${day(x.due)}`, onchange: (e) => { if (e.target.checked) off.delete(x.key); else off.add(x.key); button(); } })), h('td', {}, ltr(x.lease), h('small', {}, x.leaseName)), h('td', { class: 'nowrap' }, day(x.due)), h('td', {}, x.made.map((m) => h('small', {}, ltr(m.number), ' · ', ltr(money(m.amount)))), x.inTheWay.length > 0 && h('small', { class: 'bad' }, s.ask.inTheWay(x.inTheWay.join('، ')))), h('td', { class: 'num' }, h('b', {}, ltr(money(x.pounds))))))))), h('p', {}, s.ask.final), account()],
+  ' ', () => { const list = on(); go('approve', Run.approveSteps(list), (o) => Run.approve({ ...o, groups: list }), list.flatMap((x) => x.made), R.total(list, (x) => x.pounds)); }); button();
+}
+function askMake() { const s = t(), on = chosen().filter((r) => r.state === 'ready'); look(s.ask.make, [table(on), againNote(on)], s.ask.goMake, () => download(on)); }
+function download(list) {
+  const at = new Date(), url = URL.createObjectURL(new Blob([zip(CSV_NAME, csv(list, S.data.bu.name), at)], { type: 'application/zip' })), a = h('a', { href: url, download: Run.fileName(at) }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 10000); mark(list, false); draw();
+}
+function mark(list, sent) { for (const r of list) { S.files[r.id] = { day: today, sent }; delete S.pick[r.id]; } if (!S.sample) store.set('fx-files', JSON.stringify(S.files)); }
+
+// ---- a run on Fusion, step by step ----
+async function go(what, steps, work, list, sum) {
+  const box = $('run'), state = new Map(steps.map((x) => [x.key, { state: 'wait' }])), ids = []; let end = null; S.running = S.busy = true; totals();
+  const paint = () => {
+    const s = t(), done = steps.filter((x) => state.get(x.key).state === 'ok').length, left = end?.left?.length ? [' ', ltr([...new Set(end.left)].join(', '))] : [];
+    box.replaceChildren(h('h2', { id: 'run-title' }, s.run[what]), h('progress', { max: steps.length, value: end === true ? steps.length : done }), h('ol', {}, steps.map((x) => { const c = state.get(x.key); return h('li', { 'data-state': c.state }, h('span', { class: 'mark' }, c.state === 'ok' ? '✓' : c.state === 'bad' ? '!' : ''), h('span', {}, x.name === 'approve' ? s.run.approveDay : s.run[x.name], x.lease && h('small', {}, `${s.col.lease} `, ltr(x.lease), ` · ${day(x.due)}`)), c.id && h('span', { class: 'id' }, h('small', {}, x.name === 'upload' ? s.run.document : s.run.request), ltr(c.id), c.status && h('small', {}, ltr(c.status)))); })),
+      end === true ? h('p', { class: 'good', role: 'status' }, what === 'convert' ? s.run.doneConvert(list.length, money(sum)) : s.run.doneApprove(list.length, money(sum))) : '', end && end !== true ? h('p', { class: 'warn', role: 'alert' }, s.stop[end.why] || s.stop.fault, left, end.text ? h('small', {}, h('br'), ltr(end.text)) : '') : '', end ? h('div', { class: 'end' }, h('button', { type: 'button', class: 'main', onclick: () => box.close() }, s.close)) : '');
+  };
+  const tell = (key, c) => { state.set(key, { ...state.get(key), ...c }); if (c.id && !ids.includes(c.id)) { ids.push(c.id); store.set('fx-run', JSON.stringify(ids)); } paint(); };
+  paint(); box.showModal(); let data = null;
+  try { data = await work({ api, tell }); end = true; } catch (e) { if (!e.why) console.error(e); end = e.why ? e : { why: 'input', text: e.message }; data = e.data || null; }
+  // the lines may be on Fusion although the page could not see it: they are not selected again by themselves
+  if (what === 'convert' && end !== true && ['load', 'import', 'check'].includes(end.key)) mark(list, true);
+  store.set('fx-run', null); S.running = false; paint(); if (end === true) S.pick = {};
+  if (data) take(data); S.busy = false; if (end?.why === 'ended') { signOut(); S.data = null; S.why = 'ended'; draw(); } else if (data) draw(); else read();
+}
+// a run whose page was closed before the end
+function old() { const ids = S.running ? null : JSON.parse(store.get('fx-run') || 'null'), box = $('old'); box.hidden = !ids?.length || !S.data; if (!box.hidden) box.replaceChildren(t().run.old + ' ', ltr(ids.join(', ')), h('button', { type: 'button', onclick: () => { store.set('fx-run', null); old(); } }, t().run.seen)); }
+
+$('until').addEventListener('change', (e) => { if (e.target.value) { S.until = e.target.value; draw(); } }); $('lease').addEventListener('change', (e) => { S.lease = e.target.value; draw(); });
+$('lang').addEventListener('click', () => { S.lang = S.lang === 'ar' ? 'en' : 'ar'; store.set('lang', S.lang); draw(); }); $('make').addEventListener('click', askMake); $('convert').addEventListener('click', askConvert); $('approve').addEventListener('click', askApprove);
+$('refresh').addEventListener('click', read); $('out').addEventListener('click', async () => { await leave(); Object.assign(S, { data: null, rows: [], typed: {}, text: {}, pick: {}, why: '' }); draw(); });
+$('run').addEventListener('cancel', (e) => { if (S.running) e.preventDefault(); }); addEventListener('beforeunload', (e) => { if (S.running) e.preventDefault(); });
+$('login').addEventListener('submit', async (e) => { e.preventDefault(); const user = $('user').value.trim(), pass = $('pass').value; S.busy = true; S.why = ''; draw(); try { take(await signIn(user, pass)); } catch (x) { S.why = x.why; } $('pass').value = ''; S.busy = false; draw(); if (S.why) $('pass').focus(); });
+
+// Inside Fusion the page shows no bar of its own. Inside any other site it stays closed, so nobody can lead a person to press its buttons there.
+const framed = window.top !== window; document.documentElement.classList.toggle('framed', framed);
+if (framed && [...(location.ancestorOrigins || [])].some((o) => o !== location.origin && !/^https:\/\/([\w-]+\.)+oraclecloud\.com$/.test(o))) document.body.replaceChildren(h('p', { class: 'warn' }, t().strange));
+else {
+  try { S.files = S.sample ? {} : JSON.parse(store.get('fx-files') || '{}'); } catch { S.files = {}; }
+  if (S.sample) { try { take(R.fromRows(await (await fetch('sample.json')).json())); } catch (e) { console.error(e); S.why = 'fault'; } draw(); } else if (signedIn()) read(); else draw();
+}
