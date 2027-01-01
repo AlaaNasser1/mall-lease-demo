@@ -83,7 +83,7 @@ function drawMap() {
     h('div', { class: 'tools' }, h('div', { class: 'seg', role: 'group', 'aria-label': s.colour }, ...Object.entries(s.modes).map(([k, v]) => h('button', { type: 'button', 'data-mode': k, onclick: () => { S.mode = k; syncMap(); } }, v))), h('div', { id: 'legend' })),
     h('div', { class: 'floor-box' }, h('div', { id: 'floor', class: 'floor-host' }), h('div', { class: 'zoom' }, h('button', { type: 'button', onclick: () => floor.near() }, s.near), h('button', { type: 'button', onclick: () => floor.nav.whole() }, s.whole), h('button', { type: 'button', 'aria-label': s.bigger, title: s.bigger, onclick: () => floor.nav.scale(1 / 1.5, null, null, 300) }, '+'), h('button', { type: 'button', 'aria-label': s.smaller, title: s.smaller, onclick: () => floor.nav.scale(1.5, null, null, 300) }, '−'))), h('div', { id: 'time' }), h('div', { class: 'foot' }, h('span', {}, mapInfo.schematic ? s.schematic : mapInfo.demo ? s.placed : mapInfo.name), LOCAL && h('button', { type: 'button', class: 'quiet', onclick: setup }, s.setup))),
     h('aside', { id: 'side', class: 'side' }));
-  floor = new FloorMap($('#floor'), { onPick: (c) => { S.unit = S.unit === c ? null : c; syncMap(); }, onHover: hover }); floor.show(mapFile, mapInfo.units); syncMap(); floor.near(entered ? 0 : 1600); entered = true;
+  floor = new FloorMap($('#floor'), { onPick: (c) => { S.unit = S.unit === c ? null : c; hideTip(); syncMap(); }, onHover: hover }); floor.show(mapFile, mapInfo.units); syncMap(); floor.near(entered ? 0 : 1600); entered = true;
 }
 function syncMap() {
   if (S.tab !== 'map') return; const keep = document.activeElement?.closest?.('#time') ? document.activeElement.tagName : '';
@@ -92,7 +92,7 @@ function syncMap() {
   floor.paint(unitView, S.unit, S.flash); S.flash = new Set(); drawSide();
 }
 function hover(code, e, el) {
-  if (!code) return hideTip(); const s = t(), u = S.m.units.find((x) => x.code === code); if (!u) return; const on = M.unitOn(S.m, code, S.day), b = M.billingOn(S.m, code, S.day), L = on.lease, r = el?.getBoundingClientRect();
+  if (!code || code === S.unit) return hideTip(); const s = t(), u = S.m.units.find((x) => x.code === code); if (!u) return; const on = M.unitOn(S.m, code, S.day), b = M.billingOn(S.m, code, S.day), L = on.lease, r = el?.getBoundingClientRect();
   tip([h('b', {}, `${s.unit} ${M.short(code)}`), h('span', {}, s.state[on.state]), L && h('span', {}, L.customer || L.number), L && h('span', {}, `${s.rent}: ${num(L.rent)} ${s.egp}`), b.late.length > 0 && h('span', {}, `${s.bill.late}: ${num(b.lateAmount)} ${s.egp}`)], e ? e.clientX : r.x + r.width / 2, e ? e.clientY : r.y + 20);
 }
 function tip(kids, x, y) { const e = $('#tip'); e.replaceChildren(...kids.filter(Boolean)); e.hidden = false; const w = e.offsetWidth, hh = e.offsetHeight; e.style.left = Math.max(8, Math.min(innerWidth - w - 8, x + 14)) + 'px'; e.style.top = (y + hh + 24 > innerHeight ? y - hh - 12 : y + 16) + 'px'; }
@@ -103,7 +103,7 @@ function drawSide() {
   const u = S.m.units.find((x) => x.code === S.unit), on = M.unitOn(S.m, S.unit, S.day), L = on.lease, line = (a, b) => h('div', {}, h('dt', {}, a), h('dd', {}, b));
   const head = h('div', { class: 'side-head' }, h('h2', {}, `${s.unit} ${M.short(S.unit)}`), h('span', { class: 'chip ' + on.state }, icon(on.state), s.state[on.state]), h('button', { type: 'button', class: 'quiet', onclick: () => { S.unit = null; syncMap(); } }, s.close));
   if (!L) return box.replaceChildren(head, h('p', {}, s.vacantText(num(Math.round(u.size * M.avgRate(S.m) * 12 / 1000) * 1000))), h('dl', { class: 'facts' }, line(s.area, `${num(u.size, 1)} ${s.m2}`)));
-  const when = on.state === 'expired' ? s.daysOver(on.left) : on.state === 'upcoming' ? s.startsIn(on.left) : s.daysLeft(on.left);
+  const when = on.state === 'expired' ? s.daysOver(-on.left) : on.state === 'upcoming' ? s.startsIn(on.left) : s.daysLeft(on.left);
   const pays = L.items.map((i) => { const st = M.isBilled(i) ? 'billed' : i.due <= S.day ? 'late' : 'future'; return h('li', { class: st }, h('i', {}, icon(st === 'billed' ? 'clear' : st === 'late' ? 'late' : 'none')), h('div', {}, h('b', {}, day(i.due)), h('span', {}, `${s.kind[M.kind(i)]} · ${s.pay[st]}`)), h('div', { class: 'amt' }, h('b', {}, ltr(num(i.amount))), i.invoice ? h('span', {}, s.invoice + ' ', ltr(i.invoice)) : '')); });
   box.replaceChildren(head, h('p', { class: 'who' }, L.customer || L.number), h('p', { class: 'when' }, when),
     h('dl', { class: 'facts' }, line(s.lease, ltr(L.number)), line(s.period, `${day(L.start)} – ${day(L.end)}`), line(s.area, `${num(u.size, 1)} ${s.m2}`), line(s.rent, `${num(L.rent)} ${s.egp}`), L.service ? line(s.service, `${num(L.service)} ${s.egp}`) : '', line(s.rate, `${num(L.perMeter)} ${s.egp}`)),
@@ -206,7 +206,7 @@ function drawLogin() {
     try { const r = await ask('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ user: user.value, password: pass.value }) }), b = await r.json(); if (r.ok) { pass.value = ''; Object.assign(S, { user: b.user, tries: 0, why: null }); if (API) { ticket.set(b.ticket); sessionStorage.setItem('user', b.user); } return await read(b.data); } why = b.why; text = b.text; } catch { /* no answer from the local server */ }
     if (why === 'refused') S.tries++; go.disabled = false; go.textContent = s.go; user.readOnly = pass.readOnly = false; pass.value = ''; pass.type = 'password'; eye.textContent = s.show; say(why, text); pass.focus();
   };
-  $('#main').className = 'login-tab'; $('#main').replaceChildren(h('form', { class: 'login', onsubmit: send }, h('h2', {}, s.title), msg, h('label', { for: 'user' }, s.user), user, h('label', { for: 'pass' }, s.password), h('div', { class: 'secret' }, pass, eye), go, h('p', { class: 'small' }, API ? s.noteCloud : s.note)));
+  $('#main').className = 'login-tab'; $('#main').replaceChildren(h('form', { class: 'login', onsubmit: send }, h('h2', {}, s.title), msg, h('label', { for: 'user' }, s.user), user, h('label', { for: 'pass' }, s.password), h('div', { class: 'secret' }, pass, eye), go));
   say(S.why); S.why = null; (old ? pass : user).focus();
 }
 

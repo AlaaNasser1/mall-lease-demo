@@ -55,7 +55,7 @@ export class FloorMap {
   constructor(host, { onPick, onHover }) { this.host = host; this.onPick = onPick; this.onHover = onHover; this.links = {}; }
   show(svg, links) {
     this.host.replaceChildren(document.importNode(svg, true)); this.svg = this.host.firstElementChild; this.links = { ...links };
-    this.svg.classList.add('floor'); this.svg.setAttribute('role', 'group'); this.defs(); this.bind(); this.others = this.quiet(); this.labels = el('g', { class: 'labels' }); this.svg.append(this.labels);
+    this.svg.classList.add('floor'); this.svg.setAttribute('role', 'group'); this.defs(); this.bind(); this.others = this.quiet(); this.picked = el('g', { class: 'picked' }); this.labels = el('g', { class: 'labels' }); this.svg.append(this.picked, this.labels);
     this.nav = panZoom(this.svg, (done) => { this.labels.style.display = done ? '' : 'none'; if (done && this.last) this.paint(...this.last); }, floorBox(this.svg));
   }
   quiet() {                                    // the rest of the floor turns grey, and names printed inside a linked shop are hidden
@@ -85,11 +85,17 @@ export class FloorMap {
     }
   }
   box(s) { return boxIn(this.svg, s); }
+  raise(s, scale) {                            // the chosen unit is drawn again above its neighbours, with a white frame and a soft shadow
+    this.picked.replaceChildren(); if (!s) return; const m = this.svg.getScreenCTM().inverse().multiply(s.getScreenCTM());
+    for (const name of ['edge', 'face']) { const c = s.cloneNode(false); for (const a of [...c.attributes]) if (!['d', 'points', 'x', 'y', 'width', 'height', 'rx', 'ry', 'cx', 'cy', 'r'].includes(a.name)) c.removeAttribute(a.name); c.setAttribute('class', name); c.setAttribute('transform', `matrix(${m.a} ${m.b} ${m.c} ${m.d} ${m.e} ${m.f})`); if (name === 'face') c.style.fill = s.style.fill; this.picked.append(c); }
+    this.picked.style.filter = `drop-shadow(0 ${2 * scale}px ${4 * scale}px rgba(11, 22, 32, .45))`;
+  }
   // view(code) returns { fill, ink, icon, lines: [strong, small], label }
   paint(view, selected, flash = new Set()) {
     this.last = [view, selected]; if (!this.labels) return; this.labels.replaceChildren(); const scale = 1 / (this.svg.getScreenCTM()?.a || 1);       // label sizes are in screen pixels
+    let chosen = null;
     for (const code of Object.keys(this.links)) {
-      const s = this.shape(code); if (!s) continue; const v = view(code); if (!v) { s.style.fill = ''; continue; }
+      const s = this.shape(code); if (!s) continue; const v = view(code); if (v && code === selected) chosen = s; if (!v) { s.style.fill = ''; continue; }
       s.style.fill = v.fill; s.classList.toggle('selected', code === selected); s.setAttribute('aria-label', v.label); s.setAttribute('aria-pressed', String(code === selected));
       if (flash.has(code)) { s.classList.remove('flash'); void s.getBoundingClientRect(); s.classList.add('flash'); }
       const b = this.box(s), w = b.w / scale, h = b.h / scale; if (w < 26 || h < 18) continue;
@@ -102,6 +108,7 @@ export class FloorMap {
       put(v.lines[0], y += size * .8, size, true); y += size * .2;
       for (const t of small) { const x = put(t, y += 15, 12.5); y += 2; let s2 = t; while (x.getComputedTextLength() > w - 8 && s2.length > 2) { s2 = s2.slice(0, -1); x.textContent = s2.trimEnd() + '…'; } }
     }
+    this.raise(chosen, scale);
   }
 }
 
