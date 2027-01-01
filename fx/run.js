@@ -4,10 +4,10 @@
 //   api.status(id)        returns { status } of a request
 //   tell(key, { state, id, status })   state: run, ok, bad
 // A step that writes is never sent again by itself. When something is not as expected the run stops with { why }, and nothing after it is sent.
-import { preview, canSend, holdPlan, approvals } from './rules.js?v=2cc61bef';
-import { csv, zip, CSV_NAME } from './fbdi.js?v=2cc61bef';
-import { ending } from './fusion.js?v=2cc61bef';
-import { isHeld } from './model.js?v=2cc61bef';
+import { preview, canSend, holdPlan, approvals } from './rules.js?v=7da6f88d';
+import { csv, zip, CSV_NAME } from './fbdi.js?v=7da6f88d';
+import { ending } from './fusion.js?v=7da6f88d';
+import { isHeld } from './model.js?v=7da6f88d';
 
 const EVERY = 3000, LIMIT = 400, wait = (ms) => new Promise((r) => setTimeout(r, ms));          // a job is followed for 20 minutes
 const stop = (why, more = {}) => Object.assign(new Error(why), { why, ...more });
@@ -42,7 +42,7 @@ export const approveSteps = (groups) => [{ key: 'start', name: 'start' }, ...gro
 
 // Action 1: hold what is not held, then make the pound payments. chosen = the rows that the person saw and confirmed, typed = the manual rates.
 export async function convert({ chosen, typed, api, tell, pause = wait, at = new Date() }) {
-  const o = { api, tell, pause }, seen = (r) => [r.leaseId, r.due, r.amount, r.rate, r.pounds, r.template, r.state].join('|'), now = (data) => { const rows = preview(data, typed); return { rows, mine: chosen.map((c) => rows.find((r) => r.id === c.id)) }; };
+  const o = { api, tell, pause }, seen = (r) => [r.leaseId, r.due, r.amount, r.rate, r.pounds, r.template, r.arAccount, r.revAccount, r.state].join('|'), now = (data) => { const rows = preview(data, typed); return { rows, mine: chosen.map((c) => rows.find((r) => r.id === c.id)) }; };
   if (!chosen.length || !chosen.every(canSend)) throw stop('input');
   // the same payments, as Fusion has them at this moment: somebody else can have changed one since the page was read
   let data = await see(o, 'start', (d) => now(d).mine.map((r, i) => (!r || seen(r) !== seen(chosen[i])) && chosen[i].number).filter(Boolean), 'changed', {}, 1), { rows, mine } = now(data);
@@ -57,11 +57,12 @@ export async function convert({ chosen, typed, api, tell, pause = wait, at = new
   return see(o, 'check', (d) => now(d).mine.map((r, i) => !['made', 'done'].includes(r?.state) && chosen[i].number).filter(Boolean), 'missing', { id: importId });
 }
 
-// Action 2: approve the reviewed pound payments, export them to Receivables and start AutoInvoice. groups = the ones of approvals() that the person confirmed.
-export async function approve({ groups, api, tell, pause = wait }) {
+// Action 2: approve the reviewed pound payments, export them to Receivables and start AutoInvoice. groups = the ones of approvals() that the person confirmed,
+// typed = the manual rates, because a pound payment made at a far rate is only found with them.
+export async function approve({ groups, typed, api, tell, pause = wait }) {
   const o = { api, tell, pause }, seen = (x) => [x.key, x.pounds, x.made.map((m) => m.id).sort(), x.inTheWay].join('|'), ids = new Set(groups.flatMap((x) => x.made.map((m) => m.id))), dollars = new Set(groups.flatMap((x) => x.dollars));
   if (!groups.length || groups.some((x) => x.inTheWay.length)) throw stop('input');
-  await see(o, 'start', (d) => { const all = approvals(d, preview(d)); return groups.filter((x) => { const y = all.find((g) => g.key === x.key); return !y || seen(y) !== seen(x); }).map((x) => x.lease); }, 'changed', {}, 1);
+  await see(o, 'start', (d) => { const all = approvals(d, preview(d, typed)); return groups.filter((x) => { const y = all.find((g) => g.key === x.key); return !y || seen(y) !== seen(x); }).map((x) => x.lease); }, 'changed', {}, 1);
   for (const x of groups) await follow(o, approveKey(x), await send(o, approveKey(x), 'approve', { leaseId: x.leaseId, due: x.due }));
   // nobody knows yet if this job can also release a payment on hold, so the dollar payments are looked at again, and first
   const data = await see(o, 'check', (d) => d.made.filter((m) => ids.has(m.id) && !/^(APPROVED|PROCESSED)/.test(m.approval)).map((m) => m.number), 'notapproved').catch((e) => { throw e.data ? released(e.data) || e : e; });

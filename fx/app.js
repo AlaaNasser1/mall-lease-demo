@@ -1,10 +1,10 @@
 // The screen: it shows the preview, takes a rate typed by hand, asks for a clear yes, and shows each step of a run on Fusion. The rules are in rules.js, the steps in run.js, and the server is behind client.js.
-import { T } from './strings.js?v=2cc61bef';
-import * as R from './rules.js?v=2cc61bef';
-import * as Run from './run.js?v=2cc61bef';
-import { csv, zip, CSV_NAME } from './fbdi.js?v=2cc61bef';
-import { api, leave, signedIn, signIn, signOut, store } from './client.js?v=2cc61bef';
-import { kind } from './model.js?v=2cc61bef';
+import { T } from './strings.js?v=7da6f88d';
+import * as R from './rules.js?v=7da6f88d';
+import * as Run from './run.js?v=7da6f88d';
+import { csv, zip, CSV_NAME } from './fbdi.js?v=7da6f88d';
+import { api, leave, signedIn, signIn, signOut, store } from './client.js?v=7da6f88d';
+import { kind } from './model.js?v=7da6f88d';
 
 const $ = (id) => document.getElementById(id), h = (tag, props = {}, ...kids) => { const e = document.createElement(tag); for (const [k, v] of Object.entries(props)) { if (v == null || v === false) continue; if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (k === 'class') e.className = v; else e.setAttribute(k, v === true ? '' : v); } e.append(...kids.flat().filter((x) => x != null && x !== false && x !== '')); return e; };
 const ltr = (s) => h('bdi', { dir: 'ltr' }, String(s)), money = (n) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), rateText = (n) => n.toLocaleString('en-US', { maximumFractionDigits: 6, useGrouping: false });
@@ -89,7 +89,7 @@ function askApprove() {
   const button = () => { const list = on(), n = list.flatMap((x) => x.made).length, b = $('ask').querySelector('.end .main'); b.textContent = s.ask.goApprove(n, money(R.total(list, (x) => x.pounds))); b.disabled = !n; };
   look(s.ask.approve, [h('div', { class: 'list' }, h('table', {}, h('thead', {}, h('tr', {}, h('th'), h('th', {}, s.col.lease), h('th', {}, s.col.due), h('th', {}, s.ask.made), h('th', { class: 'num' }, s.col.egp))),
     h('tbody', {}, all.map((x) => h('tr', {}, h('td', {}, h('input', { type: 'checkbox', checked: !off.has(x.key), disabled: !!x.inTheWay.length, 'aria-label': `${s.col.lease} ${x.lease}، ${day(x.due)}`, onchange: (e) => { if (e.target.checked) off.delete(x.key); else off.add(x.key); button(); } })), h('td', {}, ltr(x.lease), h('small', {}, x.leaseName)), h('td', { class: 'nowrap' }, day(x.due)), h('td', {}, x.made.map((m) => h('small', {}, ltr(m.number), ' · ', ltr(money(m.amount)))), x.inTheWay.length > 0 && h('small', { class: 'bad' }, s.ask.inTheWay(x.inTheWay.join('، ')))), h('td', { class: 'num' }, h('b', {}, ltr(money(x.pounds))))))))), h('p', {}, s.ask.final), account()],
-  ' ', () => { const list = on(); go('approve', Run.approveSteps(list), (o) => Run.approve({ ...o, groups: list }), list.flatMap((x) => x.made), R.total(list, (x) => x.pounds)); }); button();
+  ' ', () => { const list = on(); go('approve', Run.approveSteps(list), (o) => Run.approve({ ...o, groups: list, typed: { ...S.typed } }), list.flatMap((x) => x.made), R.total(list, (x) => x.pounds)); }); button();
 }
 function askMake() { const s = t(), on = chosen().filter((r) => r.state === 'ready'); look(s.ask.make, [table(on), againNote(on)], s.ask.goMake, () => download(on)); }
 function download(list) {
@@ -108,8 +108,8 @@ async function go(what, steps, work, list, sum) {
   const tell = (key, c) => { state.set(key, { ...state.get(key), ...c }); if (c.id && !ids.includes(c.id)) { ids.push(c.id); store.set('fx-run', JSON.stringify(ids)); } paint(); };
   paint(); box.showModal(); let data = null;
   try { data = await work({ api, tell }); end = true; } catch (e) { if (!e.why) console.error(e); end = e.why ? e : { why: 'input', text: e.message }; data = e.data || null; }
-  // the lines may be on Fusion although the page could not see it: they are not selected again by themselves
-  if (what === 'convert' && end !== true && ['load', 'import', 'check'].includes(end.key)) mark(list, true);
+  // the lines are on Fusion, or may be there although the page could not see it: they are not selected again by themselves, also after the page is opened again without the typed rates
+  if (what === 'convert' && (end === true || ['load', 'import', 'check'].includes(end.key))) mark(list, true);
   store.set('fx-run', null); S.running = false; paint(); if (end === true) S.pick = {};
   if (data) take(data); S.busy = false; if (end?.why === 'ended') { signOut(); S.data = null; S.why = 'ended'; draw(); } else if (data) draw(); else read();
 }
