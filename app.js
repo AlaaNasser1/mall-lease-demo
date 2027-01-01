@@ -1,7 +1,7 @@
-import { API } from './config.js?v=1444ae8b';
-import { T } from './strings.js?v=1444ae8b';
-import * as M from './model.js?v=1444ae8b';
-import { FloorMap, panZoom, floorBox, cleanSvg, autoLink, SHAPES, ICONS } from './map.js?v=1444ae8b';
+import { API } from './config.js?v=80b03ca4';
+import { T } from './strings.js?v=80b03ca4';
+import * as M from './model.js?v=80b03ca4';
+import { FloorMap, panZoom, floorBox, cleanSvg, autoLink, SHAPES, ICONS } from './map.js?v=80b03ca4';
 
 const $ = (s, r = document) => r.querySelector(s);
 const h = (tag, props = {}, ...kids) => { const e = document.createElement(tag); for (const [k, v] of Object.entries(props)) { if (v == null || v === false) continue; if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (k === 'class') e.className = v; else if (k in e && k !== 'list' && typeof v !== 'string') e[k] = v; else e.setAttribute(k, v); } e.append(...kids.flat().filter((x) => x != null && x !== false)); return e; };
@@ -11,7 +11,7 @@ const cash = (n) => num(n, Math.abs(n) < 100 ? 2 : 0), rough = (n) => { const p 
 const pct = (n) => num(n * 100, 0) + '%';
 const LOCAL = ['localhost', '127.0.0.1'].includes(location.hostname);
 const now = new Date(), TODAY = new URLSearchParams(location.search).get('today') || `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-const S = { lang: localStorage.getItem('lang') || 'ar', cur: localStorage.getItem('cur') || 'USD', tab: 'map', mode: 'status', unit: null, day: new URLSearchParams(location.search).get('day') || TODAY, report: 'roll', raw: null, m: null, server: null, user: null, lost: 0, tries: 0, playing: null, flash: new Set() };
+const S = { lang: localStorage.getItem('lang') || 'ar', cur: localStorage.getItem('cur') || 'USD', tab: 'map', mode: 'status', unit: null, day: new URLSearchParams(location.search).get('day') || TODAY, report: 'roll', raw: null, m: null, server: null, user: null, lost: 0, tries: 0, busy: false, round: 0, playing: null, flash: new Set() };
 const t = () => T[S.lang], unit = (c = S.m.cur) => t().cur[c] || c;
 const day = (s) => s ? M.toDate(s).toLocaleDateString(S.lang === 'ar' ? 'ar-EG-u-nu-latn' : 'en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : '';
 const ltr = (s) => h('bdi', { dir: 'ltr' }, s);
@@ -109,7 +109,7 @@ function drawSide() {
   const when = on.state === 'expired' ? s.daysOver(-on.left) : on.state === 'upcoming' ? s.startsIn(on.left) : s.daysLeft(on.left);
   const fx = M.rateOn(S.m.rates, S.day), ownToo = (v) => L.currency !== S.m.cur && h('small', {}, `${cash(v)} ${unit(L.currency)}`), both = (v, own) => [`${cash(v)} ${unit()}`, ownToo(own)];
   const second = (i) => i.own.currency !== S.m.cur ? [i.own.amount, i.own.currency] : S.m.cur !== S.m.baseCur ? [i.base, S.m.baseCur] : null;          // the same payment in the other currency
-  const pays = L.items.map((i) => { const st = M.isBilled(i) ? 'billed' : i.due <= S.day ? 'late' : 'future'; return h('li', { class: st }, h('i', {}, icon(st === 'billed' ? 'clear' : st === 'late' ? 'late' : 'none')), h('div', {}, h('b', {}, day(i.due)), h('span', {}, `${s.kind[M.kind(i)]} · ${s.pay[st]}`)), h('div', { class: 'amt' }, h('b', {}, ltr(cash(i.amount))), second(i) && i.fx ? h('span', {}, `${cash(second(i)[0])} ${unit(second(i)[1])} · ${num(i.fx.rate, 4)}`) : '', i.invoice ? h('span', {}, s.invoice + ' ', ltr(i.invoice)) : '')); });
+  const pays = L.items.map((i) => { const st = M.isBilled(i) ? 'billed' : i.due <= S.day ? 'late' : 'future'; return h('li', { class: st }, h('i', {}, icon(st === 'billed' ? 'clear' : st === 'late' ? 'late' : 'none')), h('div', {}, h('b', {}, day(i.due)), h('span', {}, `${s.kind[M.kind(i)]} · ${s.pay[st]}`)), h('div', { class: 'amt' }, h('b', {}, ltr(i.noFx ? '–' : cash(i.amount))), second(i) && (i.fx || i.noFx) ? h('span', {}, `${cash(second(i)[0])} ${unit(second(i)[1])}${i.fx ? ` · ${num(i.fx.rate, 4)}` : ''}`) : '', i.invoice ? h('span', {}, s.invoice + ' ', ltr(i.invoice)) : '')); });
   box.replaceChildren(head, h('p', { class: 'who' }, L.customer || L.number), h('p', { class: 'when' }, when),
     h('dl', { class: 'facts' }, line(s.lease, ltr(L.number)), line(s.period, `${day(L.start)} – ${day(L.end)}`), line(s.area, `${num(u.size, 1)} ${s.m2}`), S.m.ledger ? line(s.leaseCur, unit(L.currency)) : '', fx ? line(s.fx, [num(fx.rate, 4), h('small', {}, day(fx.date))]) : '', line(s.rent, both(L.rent, L.own.rent)), L.service ? line(s.service, both(L.service, L.own.service)) : '', line(s.rate, `${cash(L.perMeter)} ${unit()}`)),
     h('h3', {}, `${s.schedule} (${unit()})`), h('ul', { class: 'pays' }, ...pays));
@@ -118,7 +118,7 @@ function drawSide() {
 // ---- billing tab ----
 function drawBilling() {
   const s = t(), q = M.byQuarter(S.m), leases = [...S.m.leases].sort((a, b) => a.unit.localeCompare(b.unit, 'en', { numeric: true })), quarters = q.map((x) => x.q);
-  const cell = (l, k) => { const it = l.items.filter((i) => M.quarter(i.due) === k); if (!it.length) return h('td', { class: 'nil' }, '–'); const open = it.filter((i) => !M.isBilled(i)), st = !open.length ? 'billed' : open.some((i) => i.due <= TODAY) ? 'late' : 'future', sum = it.reduce((a, i) => a + i.amount, 0); return h('td', { class: st }, h('span', { class: 'cell' }, icon(st === 'billed' ? 'clear' : st === 'late' ? 'late' : 'none'), ltr(num(sum)), h('span', { class: 'sr' }, s.pay[st]))); };
+  const cell = (l, k) => { const it = l.items.filter((i) => M.quarter(i.due) === k); if (!it.length) return h('td', { class: 'nil' }, '–'); const open = it.filter((i) => !M.isBilled(i)), st = !open.length ? 'billed' : open.some((i) => i.due <= TODAY) ? 'late' : 'future', sum = it.reduce((a, i) => a + i.amount, 0); return h('td', { class: st }, h('span', { class: 'cell' }, icon(st === 'billed' ? 'clear' : st === 'late' ? 'late' : 'none'), ltr(it.some((i) => i.noFx) ? '–' : num(sum)), h('span', { class: 'sr' }, s.pay[st]))); };
   $('#main').className = 'billing-tab'; $('#main').replaceChildren(h('div', { id: 'kpi' }, (() => { const d = S.day; S.day = TODAY; const x = tiles(); S.day = d; return x; })()),
     h('section', { class: 'panel' }, h('h2', {}, `${s.quarters} (${unit()})`), h('ul', { class: 'legend' }, h('li', {}, h('i', { class: 'dot b' }), s.billedS), h('li', {}, h('i', { class: 'dot o' }), s.openS)), h('div', { class: 'chart', id: 'chart' })),
     h('section', { class: 'panel' }, h('h2', {}, `${s.matrix} (${unit()})`), h('ul', { class: 'legend keys' }, ...['billed', 'late', 'future'].map((k) => h('li', { class: k }, h('i', {}, icon(k === 'billed' ? 'clear' : k === 'late' ? 'late' : 'none')), s.pay[k]))), h('div', { class: 'scroll' }, h('table', { class: 'matrix' }, h('thead', {}, h('tr', {}, h('th', {}, s.unit), h('th', {}, s.tenant), ...quarters.map((k) => h('th', { class: 'n' }, ltr(k.slice(5) + ' ' + k.slice(0, 4)))))), h('tbody', {}, ...leases.map((l) => h('tr', {}, h('th', { scope: 'row' }, ltr(M.short(l.unit))), h('td', { class: 'name' }, l.customer || l.number), ...quarters.map((k) => cell(l, k)))))))));
@@ -142,11 +142,11 @@ function columns(host, q) {
 
 // ---- reports tab ----
 function reportRows(id) {
-  const s = t(), m = S.m, on = m.units.map((u) => ({ u, ...M.unitOn(m, u.code, TODAY) })), N = (key, d = 0) => ({ key, n: true, d }), C = (key) => N(`${key} (${unit()})`), two = (v) => Math.round(v * 100) / 100;
+  const s = t(), m = S.m, on = m.units.map((u) => ({ u, ...M.unitOn(m, u.code, TODAY) })), N = (key, d = 0) => ({ key, n: true, d }), C = (key) => N(`${key} (${unit()})`), two = (v) => Math.round(v * 100) / 100, into = (i, c) => i.own.currency === c ? i.own.amount : i.fx ? two(M.turn(i.own.amount, i.own.currency, c, i.fx.rate)) : '';
   if (id === 'roll') return { cols: [s.unit, s.tenant, s.lease, s.status, s.start, s.end, N(s.area, 1), s.leaseCur, C(s.rent), C(s.service), N(`${s.rate} (${unit()})`, 2)], rows: on.map(({ u, state, lease: l }) => [M.short(u.code), l?.customer || '', l?.number || '', s.state[state], l?.start || '', l?.end || '', u.size, l?.currency || '', l ? Math.round(l.rent) : '', l ? Math.round(l.service) : '', l ? two(l.perMeter) : '']), total: [6, 8, 9] };
-  if (id === 'late' && m.rates.length) return { cols: [s.unit, s.tenant, s.lease, s.type, s.due, N(s.lateDays), N(s.inOwn), s.leaseCur, N(s.fx, 4), s.fxDate, N(s.cur.USD, 2), N(s.cur.EGP)], rows: m.leases.flatMap((l) => l.items.filter((i) => i.due <= TODAY && !M.isBilled(i)).map((i) => [M.short(l.unit), l.customer, l.number, s.kind[M.kind(i)], i.due, M.daysBetween(i.due, TODAY), i.own.amount, i.own.currency, i.fx.rate, i.fx.date, two(M.turn(i.own.amount, i.own.currency, 'USD', i.fx.rate)), two(M.turn(i.own.amount, i.own.currency, 'EGP', i.fx.rate))])).sort((a, b) => b[5] - a[5]), total: [10, 11] };
+  if (id === 'late' && m.rates.length) return { cols: [s.unit, s.tenant, s.lease, s.type, s.due, N(s.lateDays), N(s.inOwn), s.leaseCur, N(s.fx, 4), s.fxDate, N(s.cur.USD, 2), N(s.cur.EGP)], rows: m.leases.flatMap((l) => l.items.filter((i) => i.due <= TODAY && !M.isBilled(i)).map((i) => [M.short(l.unit), l.customer, l.number, s.kind[M.kind(i)], i.due, M.daysBetween(i.due, TODAY), i.own.amount, i.own.currency, i.fx?.rate ?? '', i.fx?.date ?? '', into(i, 'USD'), into(i, 'EGP')])).sort((a, b) => b[5] - a[5]), total: [10, 11] };
   if (id === 'late') return { cols: [s.unit, s.tenant, s.lease, s.type, s.due, N(s.lateDays), N(s.amount)], rows: m.leases.flatMap((l) => l.items.filter((i) => i.due <= TODAY && !M.isBilled(i)).map((i) => [M.short(l.unit), l.customer, l.number, s.kind[M.kind(i)], i.due, M.daysBetween(i.due, TODAY), i.amount])).sort((a, b) => b[5] - a[5]), total: [6] };
-  if (id === 'ends') return { cols: [s.unit, s.tenant, s.lease, s.end, N(s.left), C(s.rent)], rows: on.filter((x) => x.lease).map((x) => [M.short(x.u.code), x.lease.customer, x.lease.number, x.lease.end, M.daysBetween(TODAY, x.lease.end), Math.round(x.lease.rent)]).sort((a, b) => a[4] - b[4]), total: [5] };
+  if (id === 'ends') return { cols: [s.unit, s.tenant, s.lease, s.end, N(s.left), N(s.ago), C(s.rent)], rows: on.filter((x) => x.lease).sort((a, b) => a.lease.end.localeCompare(b.lease.end)).map((x) => { const left = M.daysBetween(TODAY, x.lease.end); return [M.short(x.u.code), x.lease.customer, x.lease.number, x.lease.end, left < 0 ? '' : left, left < 0 ? -left : '', Math.round(x.lease.rent)]; }), total: [6] };
   if (id === 'empty') return { cols: [s.unit, s.status, N(s.area, 1), C(s.estYear)], rows: on.filter((x) => x.state === 'vacant' || x.state === 'expired').map((x) => [M.short(x.u.code), s.state[x.state], x.u.size, Math.round(x.u.size * M.avgRate(m) * 12)]), total: [2, 3] };
   return { cols: [s.check, s.level, N(s.count), C(s.amount), s.where], rows: M.checks(m, TODAY).filter((c) => c.count).map((c) => [s.checksT[c.id], s.levels[c.level], c.count, c.amount ? Math.round(c.amount) : '', c.refs.join(' ')]), total: [] };
 }
@@ -186,22 +186,23 @@ function setup() {
 function toast(text) { const e = h('p', {}, text); $('#toasts').append(e); setTimeout(() => e.remove(), 9000); }
 // On the published page the sign-in is a sealed ticket from the cloud worker. It stays in this tab only and ends after four hours.
 const ticket = { get: () => API && sessionStorage.getItem('ticket'), set: (v) => v ? sessionStorage.setItem('ticket', v) : sessionStorage.removeItem('ticket') };
-const ask = (url, o = {}) => fetch(API + url, { cache: 'no-store', ...o, headers: { ...o.headers, ...(ticket.get() ? { Authorization: 'Bearer ' + ticket.get() } : {}) } });
+const ask = (url, o = {}) => fetch(API + url, { cache: 'no-store', signal: AbortSignal.timeout(60000), ...o, headers: { ...o.headers, ...(ticket.get() ? { Authorization: 'Bearer ' + ticket.get() } : {}) } });
 async function json(url) { const r = await (S.server === 'sample' ? fetch(url, { cache: 'no-store' }) : ask('/' + url)); if (!r.ok) throw new Error(r.status); return r.json(); }
-// The numbers come from Fusion only, and only for a person Fusion let in.
+// The numbers come from Fusion only, and only for a person Fusion let in. One read at a time; an answer that comes after a sign-out is dropped.
 async function read(given) {
-  $('#refresh').disabled = true;
+  if (S.busy && !given) return; const round = S.round; S.busy = true; $('#refresh').disabled = true;
   try {
-    let d; if (S.server === 'sample') d = await json('data/sample.json'); else if (given?.units) d = given; else { const r = await ask('/api/data'); if (r.status === 401) return signedOut('ended'); d = await r.json(); if (!r.ok) { if (d.why === 'fault') S.lost += 3; throw new Error(d.why); } }          // three faults in a row sign out, so a changed password is not tried for long
-    if (!S.m) [mapInfo, mapFile] = await Promise.all([json('maps/mapping.json'), (S.server === 'sample' ? fetch('maps/floor.svg') : ask('/maps/floor.svg')).then((r) => r.text()).then(cleanSvg)]);
+    let d; if (S.server === 'sample') d = await json('data/sample.json'); else if (given?.units) d = given; else { const r = await ask('/api/data'); if (round !== S.round) return; if (r.status === 401) return signedOut('ended'); d = await r.json(); if (!r.ok) { if (d.why === 'fault') S.lost += 3; throw new Error(d.why); } }          // three faults in a row sign out, so a changed password is not tried for long
+    const map = S.m ? null : await Promise.all([json('maps/mapping.json'), (S.server === 'sample' ? fetch('maps/floor.svg') : ask('/maps/floor.svg')).then((r) => { if (!r.ok) throw new Error(r.status); return r.text(); }).then(cleanSvg)]);
+    if (round !== S.round) return; if (map) [mapInfo, mapFile] = map;
     const m = M.build(d, S.cur), diff = S.raw && d.mode === 'live' ? M.changes(S.m, m) : [], first = !S.m; S.raw = d; S.m = m; S.lost = 0;
     for (const c of diff) { S.flash.add(c.unit); toast(t().change[c.id]({ ...c, short: M.short(c.unit), text: c.id === 'newEnd' ? day(c.value) : c.id === 'rate' ? `${num(c.value, 4)} (${day(c.date)})` : `${cash(c.value || 0)} ${t().cur[c.currency] || ''}` })); }
     if (first || diff.length || S.tab !== 'map') draw(); else { frame(); if (!S.playing) syncMap(); }
-  } catch { if (S.m) { if (++S.lost >= 10) return signedOut('unreachable'); frame(); } else $('#main').replaceChildren(h('p', { class: 'empty' }, t().error)); }
-  finally { $('#refresh').disabled = false; }
+  } catch { if (round !== S.round) return; if (S.m) { if (++S.lost >= 10) return signedOut('unreachable'); frame(); } else { $('#main').className = 'login-tab'; $('#main').replaceChildren(h('div', { class: 'failed' }, h('p', {}, t().error), h('button', { type: 'button', onclick: () => read() }, t().refresh))); } }
+  finally { if (round === S.round) { S.busy = false; $('#refresh').disabled = false; } }
 }
 function signedOut(why) {
-  stop(); document.querySelector('dialog')?.close(); Object.assign(S, { raw: null, m: null, user: null, unit: null, lost: 0, tab: 'map', why }); ticket.set(null); mapFile = mapInfo = floor = null; entered = false; $('#toasts').replaceChildren(); draw();
+  stop(); document.querySelector('dialog')?.close(); Object.assign(S, { raw: null, m: null, user: null, unit: null, lost: 0, tab: 'map', why, busy: false, round: S.round + 1 }); ticket.set(null); sessionStorage.removeItem('user'); $('#refresh').disabled = false; mapFile = mapInfo = floor = null; entered = false; $('#toasts').replaceChildren(); draw();
 }
 function drawLogin() {
   const s = t().login, old = $('#user')?.value || '', say = (why, text) => { const list = why ? [s[why] || s.fault] : []; if (why === 'fault' && text) list.push(text); if (why === 'refused' && S.tries > 1) list.push(s.careful); msg.replaceChildren(...list.map((x) => h('span', {}, x))); msg.hidden = !list.length; };
@@ -223,4 +224,4 @@ $('#out').onclick = async () => { if (!API) await ask('/api/logout', { method: '
 const who = API ? { mode: 'live', user: ticket.get() ? sessionStorage.getItem('user') : null } : await fetch('/api/session', { cache: 'no-store' }).then((r) => r.status === 404 ? { mode: 'sample' } : r.json()).catch(() => ({ mode: LOCAL ? 'live' : 'sample' }));       // a web host without the server shows invented data
 S.server = who.mode; S.user = who.user;
 if (S.server === 'live' && !S.user) draw(); else { frame(); await read(); }
-setInterval(() => { if (S.m && S.server === 'live' && !document.hidden && !document.querySelector('dialog')) read(); }, 15000);
+setInterval(() => { if (S.m && S.server === 'live' && !document.hidden && !document.querySelector('dialog')) read(); }, 30000);

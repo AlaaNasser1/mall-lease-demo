@@ -15,7 +15,7 @@ export function fromRows(rows) {
   const pick = (k) => rows.filter((r) => r.K === k);
   const units = pick('U').map((r) => ({ code: r.C1, number: s(r.C2), level: s(r.C3).toUpperCase(), size: n(r.C4), leasable: r.C5 === 'Y' && s(r.C3).toUpperCase() === 'UNIT', active: r.C6 !== 'N', text: s(r.C7) }));
   const leases = pick('L').map((r) => ({ number: r.C1, id: s(r.C2), unit: s(r.C3), status: s(r.C4), start: s(r.C5), end: s(r.C6), customer: s(r.C7), account: s(r.C8), name: s(r.C9), currency: s(r.C10), rateType: s(r.C11) }));
-  const invoices = pick('I').map((r) => ({ number: r.C1, id: s(r.C2), date: s(r.C3), created: s(r.C4), customer: s(r.C5), amount: n(r.C6), tax: n(r.C7), balance: n(r.C8), complete: r.C9 === 'Y', currency: s(r.C10), itemIds: s(r.C11).split(' ').filter(Boolean), lease: s(r.C12), fxRate: n(r.C13) }));
+  const invoices = pick('I').map((r) => ({ number: r.C1, id: s(r.C2), date: s(r.C3), created: s(r.C4), customer: s(r.C5), amount: n(r.C6), tax: n(r.C7), balance: n(r.C8), complete: r.C9 === 'Y', currency: s(r.C10), itemIds: s(r.C11).split(' ').filter(Boolean), lease: s(r.C12), fxRate: n(r.C13), fxDate: s(r.C15) }));
   const byItem = new Map(invoices.flatMap((v) => v.itemIds.map((i) => [i, v.number])));
   const items = pick('P').map((r) => ({ lease: r.C1, payment: s(r.C2), purpose: s(r.C3), type: s(r.C4), due: s(r.C5), from: s(r.C6), to: s(r.C7), amount: n(r.C8), approval: s(r.C9), ar: s(r.C10), id: s(r.C11), linked: !!r.C12, invoice: s(r.C12) || byItem.get(s(r.C11)) || '', currency: s(r.C13), fxRate: n(r.C14) }));
   const b = pick('B')[0], ledger = b ? { currency: s(b.C1), rateType: s(b.C2) } : null, rates = pick('R').map((r) => ({ date: s(r.C1), rate: n(r.C2) })).filter((r) => r.date && r.rate).sort((x, y) => x.date.localeCompare(y.date));
@@ -30,16 +30,22 @@ export const zoneOf = (code) => code.split('-').slice(0, -1).join('-');
 const months = (l) => Math.max(1, Math.round((daysBetween(l.start, l.end) + 1) / 30.4375));
 
 // ---- money ----
-// pounds for one dollar on a day. Without a rate for that very day: the last one before it, and exact is false.
-export function rateOn(rates, day) { let r = null; for (const x of rates || []) { if (r && x.date > day) break; r = x; } return r && { ...r, exact: r.date === day }; }
+// pounds for one dollar on a day. Without a rate for that very day: the last one before it, and exact is false. Before the first rate there is none: null.
+export function rateOn(rates, day) { let r = null; for (const x of rates || []) { if (x.date > day) break; r = x; } return r && { ...r, exact: r.date === day }; }
 export function turn(amount, from, to, rate) { if (!from || from === to) return amount; if (!rate) return 0; return from === 'USD' && to === 'EGP' ? amount * rate : from === 'EGP' && to === 'USD' ? amount / rate : 0; }
 
 // A lease and an invoice keep the currency they have on Fusion (own). amount is the same money in the currency of the screen (cur), base is in the ledger currency.
+// The rate of a foreign payment: its real invoice first, then the rate Fusion put on the payment, then the daily rate. noFx: no rate at all, so there is no amount to show.
+// Money in the ledger currency always uses the daily rate: the rate Fusion keeps on such rows is 1.
 export function build(data, cur) {
   const base = data.ledger?.currency || 'EGP', rates = data.rates || [], on = rates.length && cur ? cur : base;
-  const money = (x, from, day) => { const fx = x.fxRate ? { rate: x.fxRate, date: day, exact: true } : rateOn(rates, day), c = from || base; return { own: { amount: x.amount, currency: c }, fx, base: turn(x.amount, c, base, fx?.rate), amount: turn(x.amount, c, on, fx?.rate) }; };
-  const ownOf = new Map(data.leases.map((l) => [l.number, l.currency]));
-  data = { ...data, items: data.items.map((i) => ({ ...i, ...money(i, i.currency || ownOf.get(i.lease), i.due) })), invoices: data.invoices.map((v) => ({ ...v, ...money(v, v.currency, v.date) })) };
+  const known = (rate, date) => rate > 0 ? { rate, date, exact: true } : null;
+  const money = (x, c, day, real) => { const fx = (c !== base && (real || known(x.fxRate, x.fxDate || day))) || rateOn(rates, day); return { own: { amount: x.amount, currency: c }, fx, noFx: c !== on && !fx, base: turn(x.amount, c, base, fx?.rate), amount: turn(x.amount, c, on, fx?.rate) }; };
+  const ownOf = new Map(data.leases.map((l) => [l.number, l.currency])), curOf = (i) => i.currency || ownOf.get(i.lease) || base;
+  const bills = new Map(data.invoices.map((v) => [v.number, v])), on1 = new Map();          // what the payments of one invoice add up to, in the ledger currency and in the foreign one
+  for (const i of data.items) if (i.invoice) { const x = on1.get(i.invoice) || { base: 0, foreign: 0 }; x[curOf(i) === base ? 'base' : 'foreign'] += i.amount; on1.set(i.invoice, x); }
+  const billed = (i) => { const v = bills.get(i.invoice), x = on1.get(i.invoice); return !v || !x ? null : (v.currency || base) === base ? x.foreign ? known((v.amount - x.base) / x.foreign, v.date) : null : known(v.fxRate, v.fxDate || v.date); };
+  data = { ...data, items: data.items.map((i) => ({ ...i, ...money(i, curOf(i), i.due, billed(i)) })), invoices: data.invoices.map((v) => ({ ...v, ...money(v, v.currency || base, v.date) })) };
   const units = data.units.filter((u) => u.leasable && u.active).sort((a, b) => a.code.localeCompare(b.code, 'en', { numeric: true }));
   const leases = data.leases.filter((l) => !DEAD.has(l.status) && l.unit && l.start && l.end).map((l) => {
     const items = data.items.filter((i) => i.lease === l.number).sort((a, b) => a.due.localeCompare(b.due) || a.payment.localeCompare(b.payment));
@@ -114,7 +120,7 @@ export function checks(m, day) {
   const noTax = m.invoices.filter((v) => !v.tax && v.amount), old = m.invoices.filter((v) => v.created && daysBetween(v.date, v.created) > 0);
   const expired = m.units.map((u) => ({ code: u.code, ...unitOn(m, u.code, day) })).filter((x) => x.state === 'expired');
   const hollow = m.allUnits.filter((p) => p.level !== 'UNIT' && !m.allUnits.some((u) => u.level === 'UNIT' && u.code.startsWith(p.code + '-')));
-  const pounds = m.leases.filter((l) => m.ledger && l.currency !== 'USD'), noRate = late.filter((i) => i.own.currency !== m.baseCur && !i.fx?.exact), lastRate = m.rates[m.rates.length - 1]?.date;
+  const pounds = m.leases.filter((l) => m.ledger && l.currency !== 'USD'), noRate = items.filter((i) => i.noFx || (late.includes(i) && i.own.currency !== m.baseCur && !i.fx?.exact)), lastRate = m.rates[m.rates.length - 1]?.date;
   return [
     { id: 'pounds', level: 'high', count: pounds.length, amount: sum(pounds, (l) => l.value), refs: pounds.map((l) => l.number) },
     { id: 'noRate', level: 'high', count: noRate.length, amount: sum(noRate, (i) => i.amount), refs: [...new Set(noRate.map((i) => i.lease))] },
