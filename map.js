@@ -93,8 +93,9 @@ export class FloorMap {
   box(s) { return boxIn(this.svg, s); }
   raise(s, scale) {                            // the chosen unit is drawn again above its neighbours, with a white frame and a soft shadow
     this.picked.replaceChildren(); if (!s) return; const m = this.svg.getScreenCTM().inverse().multiply(s.getScreenCTM());
-    for (const name of ['edge', 'face']) { const c = s.cloneNode(false); for (const a of [...c.attributes]) if (!['d', 'points', 'x', 'y', 'width', 'height', 'rx', 'ry', 'cx', 'cy', 'r'].includes(a.name)) c.removeAttribute(a.name); c.setAttribute('class', name); c.setAttribute('transform', `matrix(${m.a} ${m.b} ${m.c} ${m.d} ${m.e} ${m.f})`); if (name === 'face') c.style.fill = s.style.fill; this.picked.append(c); }
-    this.picked.style.filter = `drop-shadow(0 ${2 * scale}px ${4 * scale}px rgba(11, 22, 32, .45))`;
+    const b = this.box(s), minDim = Math.min(b.w, b.h) / scale, edgeW = Math.max(3.5, Math.min(7, minDim * .14)), faceW = Math.max(1.5, Math.min(3, edgeW * .42));
+    for (const name of ['edge', 'face']) { const c = s.cloneNode(false); for (const a of [...c.attributes]) if (!['d', 'points', 'x', 'y', 'width', 'height', 'rx', 'ry', 'cx', 'cy', 'r'].includes(a.name)) c.removeAttribute(a.name); c.setAttribute('class', name); c.setAttribute('transform', `matrix(${m.a} ${m.b} ${m.c} ${m.d} ${m.e} ${m.f})`); c.style.strokeWidth = String(name === 'edge' ? edgeW : faceW); if (name === 'face') c.style.fill = s.style.fill; this.picked.append(c); }
+    this.picked.style.filter = `drop-shadow(0 ${1.5 * scale}px ${3.5 * scale}px rgba(11, 22, 32, .38))`;
   }
   // view(code) returns { fill, ink, icon, lines: [strong, small], label }
   paint(view, selected, flash = new Set()) {
@@ -105,29 +106,42 @@ export class FloorMap {
       s.style.fill = v.fill; s.classList.toggle('selected', code === selected); s.setAttribute('aria-label', v.label); s.setAttribute('aria-pressed', String(code === selected));
       if (flash.has(code)) { s.classList.remove('flash'); void s.getBoundingClientRect(); s.classList.add('flash'); }
       const b = this.box(s), w = b.w / scale, h = b.h / scale; if (w < 22 || h < 16) continue;
-      const chars = Math.max(2, v.lines[0].length), baseSz = Math.min(18, Math.max(9.5, (w - 6) / (chars * .66)), h * .46), subSz = h >= 64 ? 11.5 : 10.5, step = subSz + 3;
+      const chars = Math.max(2, v.lines[0].length), baseSz = Math.min(17.5, Math.max(9.5, (w - 6) / (chars * .66)), h * .44), subSz = h >= 64 ? 11.5 : 10.5, step = subSz + 3;
+      const useLogo = !!(v.logo && w >= 40 && h >= 44), logoH = useLogo ? Math.min(20, Math.max(14, h * .3)) : 0;
       const maxN = w >= 36 && h >= 42 ? (h >= 82 ? 2 : 1) : 0;
-      let size = baseSz, small = [], mark = false, tall = size, at = null;
+      let size = baseSz, small = [], mark = false, showLogo = false, tall = size, at = null;
       const tries = [];
       for (let n = maxN; n >= 0; n--) {
-        if (h >= (n === 2 ? 96 : n === 1 ? 68 : 48)) tries.push([n, true, baseSz]);
-        tries.push([n, false, baseSz]);
+        if (useLogo && n >= 1) {
+          if (h >= (n === 2 ? 98 : 74)) tries.push([n, true, true, baseSz]);
+          tries.push([n, false, true, baseSz]);
+        }
+        if (h >= (n === 2 ? 96 : n === 1 ? 68 : 48)) tries.push([n, true, false, baseSz]);
+        tries.push([n, false, false, baseSz]);
       }
-      tries.push([0, false, Math.max(8.5, baseSz * .78)]);
-      for (const [n, mk, sz] of tries) {
-        const tH = (mk ? 18 : 0) + sz + n * step, reqW = Math.min(w - 4, Math.max(sz * chars * .58, n ? Math.min(w - 6, 42) : 0));
+      tries.push([0, false, false, Math.max(8.5, baseSz * .78)]);
+      for (const [n, mk, lg, sz] of tries) {
+        const extraH = lg ? (logoH + 4 + (n > 1 ? (n - 1) * step : 0)) : n * step;
+        const tH = (mk ? 17 : 0) + sz + extraH, reqW = Math.min(w - 4, Math.max(sz * chars * .58, lg ? Math.min(w - 6, 36) : n ? Math.min(w - 6, 40) : 0));
         const p = this.spot(s, b, reqW * scale, tH * scale);
-        if (p) { at = p; small = v.lines.slice(1, n + 1); mark = mk; size = sz; tall = tH; break; }
+        if (p) { at = p; small = v.lines.slice(1, n + 1); mark = mk; showLogo = lg; size = sz; tall = tH; break; }
       }
       if (!at) { at = this.spot(s, b, 2 * scale, 2 * scale) || [b.x + b.w / 2, b.y + b.h / 2]; size = Math.max(8.5, baseSz * .78); tall = size; }
       const [cx, cy] = at, availW = Math.max(18, Math.min(w - 6, this.spanAt(s, cx, cy, b.w / 2) / scale - 4));
       let y = -tall / 2;
       const g = el('g', { transform: `translate(${cx} ${cy}) scale(${scale})`, fill: v.ink, stroke: 'none' }), put = (t, y, px, bold) => { const x = el('text', { y, 'text-anchor': 'middle', 'font-size': px, 'font-weight': bold ? 700 : 400 }); x.textContent = t; g.append(x); return x; };
       this.labels.append(g);
-      if (mark) { g.append(el('path', { d: ICONS[v.icon], transform: `translate(-7 ${y}) scale(.88)`, fill: 'none', stroke: v.ink, 'stroke-width': 2.4, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })); y += 18; }
+      if (mark) { g.append(el('path', { d: ICONS[v.icon], transform: `translate(-7 ${y}) scale(.85)`, fill: 'none', stroke: v.ink, 'stroke-width': 2.4, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })); y += 17; }
       const title = put(v.lines[0], y += size * .82, size, true); y += size * .18;
       if (title.getComputedTextLength() > availW && size > 8.5) title.setAttribute('font-size', String(Math.max(8.5, size * availW / title.getComputedTextLength())));
-      for (const t of small) { const x = put(t, y += subSz + 2, subSz); y += 1; let s2 = t; while (x.getComputedTextLength() > availW && s2.length > 2) { s2 = s2.slice(0, -1); x.textContent = s2.trimEnd() + '…'; } }
+      const rest = showLogo ? small.slice(1) : small;
+      if (showLogo) {
+        const bw = Math.min(availW, Math.max(28, logoH * 2.1)), bh = logoH, bx = -bw / 2, by = y + 3;
+        g.append(el('rect', { x: bx, y: by, width: bw, height: bh, rx: 3.5, fill: '#fff', stroke: 'rgba(18,58,92,.22)', 'stroke-width': 0.8 }));
+        g.append(el('image', { href: v.logo, x: bx + 2.5, y: by + 1.5, width: bw - 5, height: bh - 3, preserveAspectRatio: 'xMidYMid meet' }));
+        y += bh + 5;
+      }
+      for (const t of rest) { const x = put(t, y += subSz + 2, subSz); y += 1; let s2 = t; while (x.getComputedTextLength() > availW && s2.length > 2) { s2 = s2.slice(0, -1); x.textContent = s2.trimEnd() + '…'; } }
     }
     this.raise(chosen, scale);
   }
