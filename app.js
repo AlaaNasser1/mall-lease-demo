@@ -1,7 +1,7 @@
-import { API } from './config.js?v=e9405877';
-import { T } from './strings.js?v=e9405877';
-import * as M from './model.js?v=e9405877';
-import { FloorMap, panZoom, floorBox, cleanSvg, autoLink, SHAPES, ICONS } from './map.js?v=e9405877';
+import { API } from './config.js?v=3afb0da0';
+import { T } from './strings.js?v=3afb0da0';
+import * as M from './model.js?v=3afb0da0';
+import { FloorMap, panZoom, floorBox, cleanSvg, autoLink, SHAPES, ICONS } from './map.js?v=3afb0da0';
 
 const $ = (s, r = document) => r.querySelector(s);
 const h = (tag, props = {}, ...kids) => { const e = document.createElement(tag); for (const [k, v] of Object.entries(props)) { if (v == null || v === false) continue; if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (k === 'class') e.className = v; else if (k in e && k !== 'list' && typeof v !== 'string') e[k] = v; else e.setAttribute(k, v); } e.append(...kids.flat().filter((x) => x != null && x !== false)); return e; };
@@ -42,15 +42,15 @@ const logoImg = (src, alt = '', cls = 'brand-img') => src ? h('img', { src, alt,
 
 function unitView(code) {
   const u = S.m.units.find((x) => x.code === code); if (!u) return null;
-  const on = M.unitOn(S.m, code, S.day), L = on.lease, dr = !L ? draftOf(code) : null, st = t();
+  const on = M.unitOn(S.m, code, S.day), L = on.lease, dr = !L || on.state === 'expired' ? draftOf(code) : null, st = t();
   let fill, ink, ic, small;
   if (S.mode === 'billing') { const b = M.billingOn(S.m, code, S.day);[fill, ink] = FILL[b.state]; ic = b.state; small = b.state === 'late' ? compact(b.lateAmount) + ' ' + unit() : b.state === 'clear' ? st.pay.billed : st.bill.none; }
   else if (S.mode === 'rate') {
-    const rates = S.m.units.map((x) => M.unitOn(S.m, x.code, S.day).lease?.perMeter).filter(Boolean), has = L?.perMeter, step = has ? rateStep(L.perMeter, Math.min(...rates), Math.max(...rates)) : -1;
-    fill = has ? RAMP[step] : FILL.none[0]; ink = has ? (step > 2 ? '#fff' : '#10233a') : FILL.none[1]; ic = on.state; small = has ? cash(L.perMeter) + ' ' + unit() : st.bill.none;
+    const rates = S.m.units.map((x) => M.unitOn(S.m, x.code, S.day).lease?.by[x.code].perMeter).filter(Boolean), has = L?.by[code].perMeter, step = has ? rateStep(has, Math.min(...rates), Math.max(...rates)) : -1;
+    fill = has ? RAMP[step] : FILL.none[0]; ink = has ? (step > 2 ? '#fff' : '#10233a') : FILL.none[1]; ic = on.state; small = has ? cash(has) + ' ' + unit() : st.bill.none;
   } else { [fill, ink] = FILL[on.state]; ic = on.state; small = on.state === 'vacant' ? (dr ? mapBrand(dr, code) : st.state.vacant) : mapBrand(L, code); }
   const logo = S.mode === 'status' ? logoOf(L || dr) : '';
-  return { fill, ink, icon: ic, logo, lines: [M.short(code), small, dr ? st.draftShort : num(u.size, 1) + ' ' + st.m2], label: `${st.unit} ${M.short(code)}, ${st.state[on.state]}${L ? ', ' + brandOf(L) : dr ? ', ' + brandOf(dr) + ' (' + st.draftShort + ')' : ''}` };
+  return { fill, ink, icon: ic, logo, lines: [M.short(code), small, dr ? (L ? st.draftNew : st.draftShort) : num(u.size, 1) + ' ' + st.m2], label: `${st.unit} ${M.short(code)}, ${st.state[on.state]}${L ? ', ' + brandOf(L) : ''}${dr ? ', ' + brandOf(dr) + ' (' + st.draftShort + ')' : ''}` };
 }
 
 // ---- frame ----
@@ -88,7 +88,7 @@ function tiles() {
 // ---- map tab ----
 function legend() {
   const s = t();
-  if (S.mode === 'rate') { const r = S.m.units.map((u) => M.unitOn(S.m, u.code, S.day).lease?.perMeter).filter(Boolean); return h('div', { class: 'legend' }, r.length ? [ltr(cash(Math.min(...r))), h('i', { class: 'ramp' }, ...RAMP.map((c) => h('b', { style: 'background:' + c }))), ltr(cash(Math.max(...r))), h('span', {}, s.rateLegend(unit()))] : ''); }
+  if (S.mode === 'rate') { const r = S.m.units.map((u) => M.unitOn(S.m, u.code, S.day).lease?.by[u.code].perMeter).filter(Boolean); return h('div', { class: 'legend' }, r.length ? [ltr(cash(Math.min(...r))), h('i', { class: 'ramp' }, ...RAMP.map((c) => h('b', { style: 'background:' + c }))), ltr(cash(Math.max(...r))), h('span', {}, s.rateLegend(unit()))] : ''); }
   const keys = S.mode === 'status' ? ['leased', 'ending', 'expired', 'upcoming', 'vacant'] : ['clear', 'late', 'none'], names = S.mode === 'status' ? s.state : s.bill;
   const count = (k) => S.m.units.filter((u) => (S.mode === 'status' ? M.unitOn(S.m, u.code, S.day) : M.billingOn(S.m, u.code, S.day)).state === k).length;
   const fixedUnits = S.m.units.filter((u) => M.unitOn(S.m, u.code, S.day).lease?.fixedRate);
@@ -125,8 +125,8 @@ function spare() {
   box.replaceChildren(h('span', {}, `${s.noPlace}: `, h('b', {}, String(list.length))), h('div', {}, ...list.map((u) => { const v = unitView(u.code), flat = v.fill.startsWith('#'); return h('button', { type: 'button', class: (flat ? '' : 'open') + (S.flash.has(u.code) ? ' flash' : ''), style: flat ? `background:${v.fill};color:${v.ink}` : '', 'aria-pressed': String(S.unit === u.code), 'aria-label': v.label, onclick: () => { S.unit = S.unit === u.code ? null : u.code; hideTip(); syncMap(); }, onpointermove: (e) => hover(u.code, e), onpointerleave: hideTip }, icon(v.icon), ltr(M.short(u.code))); })));
 }
 function hover(code, e, el) {
-  if (!code || code === S.unit) return hideTip(); const s = t(), u = S.m.units.find((x) => x.code === code); if (!u) return; const on = M.unitOn(S.m, code, S.day), b = M.billingOn(S.m, code, S.day), L = on.lease, dr = !L ? draftOf(code) : null, r = el?.getBoundingClientRect(), logo = logoOf(L || dr);
-  tip([h('div', { class: 'tip-head' }, logoImg(logo, '', 'tip-logo'), h('div', {}, h('b', {}, s.unit + ' ', ltr(M.short(code))), h('span', {}, s.state[on.state]))), L && h('span', {}, brandOf(L) + (L.customer && L.customer !== brandOf(L) ? ` · ${L.customer}` : '')), dr && h('span', {}, `${s.draftShort}: ${brandOf(dr)}${dr.customer && dr.customer !== brandOf(dr) ? ` · ${dr.customer}` : ''}`), (L?.fixedRate || dr?.fixedRate) > 0 && h('span', { class: 'tip-fx' }, s.fxFixedBadge(num(L?.fixedRate || dr?.fixedRate, 4))), L && h('span', {}, `${s.rent}: ${cash(L.rent)} ${unit()}`), b.late.length > 0 && h('span', {}, `${s.bill.late}: ${cash(b.lateAmount)} ${unit()}`)], e ? e.clientX : r.x + r.width / 2, e ? e.clientY : r.y + 20);
+  if (!code || code === S.unit) return hideTip(); const s = t(), u = S.m.units.find((x) => x.code === code); if (!u) return; const on = M.unitOn(S.m, code, S.day), b = M.billingOn(S.m, code, S.day), L = on.lease, dr = !L || on.state === 'expired' ? draftOf(code) : null, r = el?.getBoundingClientRect(), logo = logoOf(L || dr);
+  tip([h('div', { class: 'tip-head' }, logoImg(logo, '', 'tip-logo'), h('div', {}, h('b', {}, s.unit + ' ', ltr(M.short(code))), h('span', {}, s.state[on.state]))), L && h('span', {}, brandOf(L) + (L.customer && L.customer !== brandOf(L) ? ` · ${L.customer}` : '')), dr && h('span', {}, `${s.draftShort}: ${brandOf(dr)}${dr.customer && dr.customer !== brandOf(dr) ? ` · ${dr.customer}` : ''}`), (L?.fixedRate || dr?.fixedRate) > 0 && h('span', { class: 'tip-fx' }, s.fxFixedBadge(num(L?.fixedRate || dr?.fixedRate, 4))), L && h('span', {}, `${s.rent}: ${cash(L.by[code].rent)} ${unit()}`), b.late.length > 0 && h('span', {}, `${s.bill.late}: ${cash(b.lateAmount)} ${unit()}`)], e ? e.clientX : r.x + r.width / 2, e ? e.clientY : r.y + 20);
 }
 function tip(kids, x, y) { const e = $('#tip'); e.replaceChildren(...kids.filter(Boolean)); e.hidden = false; const w = e.offsetWidth, hh = e.offsetHeight; e.style.left = Math.max(8, Math.min(innerWidth - w - 8, x + 14)) + 'px'; e.style.top = (y + hh + 24 > innerHeight ? y - hh - 12 : y + 16) + 'px'; }
 function hideTip() { $('#tip').hidden = true; }
@@ -135,21 +135,22 @@ function drawSide() {
   const s = t(), box = $('#side'); if (!S.unit) return box.replaceChildren(h('p', { class: 'empty' }, s.pick));
   const u = S.m.units.find((x) => x.code === S.unit), on = M.unitOn(S.m, S.unit, S.day), L = on.lease, line = (a, b) => h('div', {}, h('dt', {}, a), h('dd', {}, b));
   const head = h('div', { class: 'side-head' }, h('h2', {}, s.unit + ' ', ltr(M.short(S.unit))), h('span', { class: 'chip ' + on.state }, icon(on.state), s.state[on.state]), h('button', { type: 'button', class: 'quiet', onclick: () => { S.unit = null; syncMap(); } }, s.close));
+  const dr = !L || on.state === 'expired' ? draftOf(S.unit) : null, draftBox = dr ? h('div', { class: 'draft-box' }, h('div', { class: 'brand-row' }, logoImg(logoOf(dr), brandOf(dr), 'brand-img sm'), h('div', {}, h('b', {}, s.draftNote), h('p', {}, `${brandOf(dr)}${dr.customer && dr.customer !== brandOf(dr) ? ` · ${dr.customer}` : ''}`))), h('dl', { class: 'facts' }, line(s.lease, ltr(dr.number)), dr.start && dr.end ? line(s.period, `${day(dr.start)} – ${day(dr.end)}`) : '', dr.currency ? line(s.leaseCur, unit(dr.currency)) : '', dr.fixedRate ? line(s.fxCol, [ltr(num(dr.fixedRate, 4)), ' ' + unit(S.m.baseCur), h('small', {}, s.fxFixedNote)]) : '')) : '';
   if (!L) {
-    const dr = draftOf(S.unit), dLogo = logoOf(dr);
     return box.replaceChildren(head, h('p', {}, s.vacantText(`${rough(u.size * M.avgRate(S.m) * 12)} ${unit()}`)),
-      dr ? h('div', { class: 'draft-box' }, h('div', { class: 'brand-row' }, logoImg(dLogo, brandOf(dr), 'brand-img sm'), h('div', {}, h('b', {}, s.draftNote), h('p', {}, `${brandOf(dr)}${dr.customer && dr.customer !== brandOf(dr) ? ` · ${dr.customer}` : ''}`))), h('dl', { class: 'facts' }, line(s.lease, ltr(dr.number)), dr.start && dr.end ? line(s.period, `${day(dr.start)} – ${day(dr.end)}`) : '', dr.currency ? line(s.leaseCur, unit(dr.currency)) : '', dr.fixedRate ? line(s.fxCol, [ltr(num(dr.fixedRate, 4)), ' ' + unit(S.m.baseCur), h('small', {}, s.fxFixedNote)]) : '')) : '',
+      draftBox,
       h('dl', { class: 'facts' }, line(s.area, `${num(u.size, 1)} ${s.m2}`)));
   }
   const when = on.state === 'expired' ? s.daysOver(-on.left) : on.state === 'upcoming' ? s.startsIn(on.left) : s.daysLeft(on.left);
   const fx = M.rateOn(S.m.rates, S.day), ownToo = (v) => L.currency !== S.m.cur && h('small', {}, `${cash(v)} ${unit(L.currency)}`), both = (v, own) => [`${cash(v)} ${unit()}`, ownToo(own)];
   const second = (i) => i.own.currency !== S.m.cur ? [i.own.amount, i.own.currency] : S.m.cur !== S.m.baseCur ? [i.base, S.m.baseCur] : null;          // the same payment in the other currency
-  const pays = L.items.map((i) => { const st = M.isBilled(i) ? 'billed' : i.due <= S.day ? 'late' : 'future'; return h('li', { class: st }, h('i', {}, icon(st === 'billed' ? 'clear' : st === 'late' ? 'late' : 'none')), h('div', {}, h('b', {}, day(i.due)), h('span', {}, `${s.kind[M.kind(i)]} · ${s.pay[st]}`)), h('div', { class: 'amt' }, h('b', {}, ltr(i.noFx ? '–' : cash(i.amount))), second(i) && (i.fx || i.noFx) ? h('span', { class: i.fxMismatch ? 'fx-warn' : '' }, `${cash(second(i)[0])} ${unit(second(i)[1])}${i.fx ? ` · ${num(i.fx.rate, 4)}${i.fx.fixed ? ` (${s.fxFixedTag})` : ''}` : ''}${i.fxMismatch ? ` · ${s.fxMismatch}` : ''}`) : '', i.invoice ? h('span', {}, s.invoice + ' ', ltr(i.invoice)) : '')); });
+  const many = L.units.length > 1, own = L.by[S.unit], mine = L.items.map((i) => [i, M.partOf(i, L, u)]).filter(([, p]) => p);          // on a lease with several units: the payments of this one
+  const pays = mine.map(([i, p]) => { const st = M.isBilled(i) ? 'billed' : i.due <= S.day ? 'late' : 'future'; return h('li', { class: st }, h('i', {}, icon(st === 'billed' ? 'clear' : st === 'late' ? 'late' : 'none')), h('div', {}, h('b', {}, day(i.due)), h('span', {}, `${s.kind[M.kind(i)]} · ${s.pay[st]}`)), h('div', { class: 'amt' }, h('b', {}, ltr(i.noFx ? '–' : cash(i.amount * p))), second(i) && (i.fx || i.noFx) ? h('span', { class: i.fxMismatch ? 'fx-warn' : '' }, `${cash(second(i)[0] * p)} ${unit(second(i)[1])}${i.fx ? ` · ${num(i.fx.rate, 4)}${i.fx.fixed ? ` (${s.fxFixedTag})` : ''}` : ''}${i.fxMismatch ? ` · ${s.fxMismatch}` : ''}`) : '', i.invoice ? h('span', {}, s.invoice + ' ', ltr(i.invoice)) : '')); });
   const fxRow = L.fixedRate ? line(s.fxCol, [ltr(num(L.fixedRate, 4)), ' ' + unit(S.m.baseCur), h('small', {}, s.fxFixedNote)]) : fx ? line(s.fx, [ltr(num(fx.rate, 4)), ' ' + unit(S.m.baseCur), h('small', {}, day(fx.date))]) : '';
   const shown = brandOf(L), bLogo = logoOf(L);
   box.replaceChildren(head, L.fixedRate ? h('p', { class: 'fx-banner' }, s.fxFixedBadge(num(L.fixedRate, 4))) : '',
-    h('div', { class: 'brand-row' }, logoImg(bLogo, shown, 'brand-img'), h('div', {}, h('p', { class: 'who' }, shown), h('p', { class: 'when' }, when))),
-    h('dl', { class: 'facts' }, L.customer && L.customer !== shown ? line(s.tenant, L.customer) : '', line(s.lease, ltr(L.number)), line(s.period, `${day(L.start)} – ${day(L.end)}`), line(s.area, `${num(u.size, 1)} ${s.m2}`), L.units.length > 1 ? [line(s.leaseUnits, ltr(M.names(L))), line(s.leaseArea, `${num(L.size, 1)} ${s.m2}`)] : '', S.m.ledger ? line(s.leaseCur, unit(L.currency)) : '', fxRow, line(s.rent, both(L.rent, L.own.rent)), L.service ? line(s.service, both(L.service, L.own.service)) : '', line(s.rate, `${cash(L.perMeter)} ${unit()}`)),
+    h('div', { class: 'brand-row' }, logoImg(bLogo, shown, 'brand-img'), h('div', {}, h('p', { class: 'who' }, shown), h('p', { class: 'when' }, when))), draftBox,
+    h('dl', { class: 'facts' }, L.customer && L.customer !== shown ? line(s.tenant, L.customer) : '', line(s.lease, ltr(L.number)), line(s.period, `${day(L.start)} – ${day(L.end)}`), line(s.area, `${num(u.size, 1)} ${s.m2}`), many ? [line(s.leaseUnits, ltr(M.names(L))), line(s.leaseArea, `${num(L.size, 1)} ${s.m2}`), line(s.leaseRent, both(L.rent, L.own.rent))] : '', S.m.ledger ? line(s.leaseCur, unit(L.currency)) : '', fxRow, line(s.rent, both(own.rent, own.own.rent)), own.service ? line(s.service, both(own.service, own.own.service)) : '', line(s.rate, `${cash(own.perMeter)} ${unit()}`)),
     h('h3', {}, `${s.schedule} (${unit()})`), h('ul', { class: 'pays' }, ...pays));
 }
 
@@ -181,10 +182,10 @@ function columns(host, q) {
 // ---- reports tab ----
 function reportRows(id) {
   const s = t(), m = S.m, on = m.units.map((u) => ({ u, ...M.unitOn(m, u.code, TODAY) })), N = (key, d = 0) => ({ key, n: true, d }), C = (key) => N(`${key} (${unit()})`), two = (v) => Math.round(v * 100) / 100, into = (i, c) => i.own.currency === c ? i.own.amount : i.fx ? two(M.turn(i.own.amount, i.own.currency, c, i.fx.rate)) : '';
-  if (id === 'roll') return { cols: [s.unit, s.tenant, s.lease, s.status, s.start, s.end, N(s.area, 1), s.leaseCur, s.fxCol, C(s.rent), C(s.service), N(`${s.rate} (${unit()})`, 2)], rows: on.map(({ u, state, lease: l }) => [l ? M.share(l, u) : 0, u, state, l]).map(([part, u, state, l]) => [M.short(u.code), l?.customer || '', l?.number || '', s.state[state], l?.start || '', l?.end || '', u.size, l?.currency || '', l ? (l.fixedRate ? `${s.fxFixedTag} (${num(l.fixedRate, 4)})` : (l.rateType || 'Corporate')) : '', l ? Math.round(l.rent * part) : '', l ? Math.round(l.service * part) : '', l ? two(l.perMeter) : '']), total: [6, 9, 10] };
+  if (id === 'roll') return { cols: [s.unit, s.tenant, s.lease, s.status, s.start, s.end, N(s.area, 1), s.leaseCur, s.fxCol, C(s.rent), C(s.service), N(`${s.rate} (${unit()})`, 2)], rows: on.map(({ u, state, lease: l }) => [l?.by[u.code], u, state, l]).map(([own, u, state, l]) => [M.short(u.code), l?.customer || '', l?.number || '', s.state[state], l?.start || '', l?.end || '', u.size, l?.currency || '', l ? (l.fixedRate ? `${s.fxFixedTag} (${num(l.fixedRate, 4)})` : (l.rateType || 'Corporate')) : '', l ? Math.round(own.rent) : '', l ? Math.round(own.service) : '', l ? two(own.perMeter) : '']), total: [6, 9, 10] };
   if (id === 'late' && (m.rates.length || m.leases.some((l) => l.fixedRate))) return { cols: [s.unit, s.tenant, s.lease, s.type, s.due, N(s.lateDays), N(s.inOwn), s.leaseCur, N(s.fxCol, 4), s.fxDate, N(s.cur.USD, 2), N(s.cur.EGP)], rows: m.leases.flatMap((l) => l.items.filter((i) => i.due <= TODAY && !M.isBilled(i)).map((i) => [M.names(l), l.customer, l.number, s.kind[M.kind(i)], i.due, M.daysBetween(i.due, TODAY), i.own.amount, i.own.currency, i.fx?.rate ?? '', i.fx?.fixed ? s.fxFixedShort : (i.fx?.date ?? ''), into(i, 'USD'), into(i, 'EGP')])).sort((a, b) => b[5] - a[5]), total: [10, 11] };
   if (id === 'late') return { cols: [s.unit, s.tenant, s.lease, s.type, s.due, N(s.lateDays), N(s.amount)], rows: m.leases.flatMap((l) => l.items.filter((i) => i.due <= TODAY && !M.isBilled(i)).map((i) => [M.names(l), l.customer, l.number, s.kind[M.kind(i)], i.due, M.daysBetween(i.due, TODAY), i.amount])).sort((a, b) => b[5] - a[5]), total: [6] };
-  if (id === 'ends') return { cols: [s.unit, s.tenant, s.lease, s.end, N(s.left), N(s.ago), C(s.rent)], rows: on.filter((x) => x.lease).sort((a, b) => a.lease.end.localeCompare(b.lease.end)).map((x) => { const left = M.daysBetween(TODAY, x.lease.end); return [M.short(x.u.code), x.lease.customer, x.lease.number, x.lease.end, left < 0 ? '' : left, left < 0 ? -left : '', Math.round(x.lease.rent * M.share(x.lease, x.u))]; }), total: [6] };
+  if (id === 'ends') return { cols: [s.unit, s.tenant, s.lease, s.end, N(s.left), N(s.ago), C(s.rent)], rows: on.filter((x) => x.lease).sort((a, b) => a.lease.end.localeCompare(b.lease.end)).map((x) => { const left = M.daysBetween(TODAY, x.lease.end); return [M.short(x.u.code), x.lease.customer, x.lease.number, x.lease.end, left < 0 ? '' : left, left < 0 ? -left : '', Math.round(x.lease.by[x.u.code].rent)]; }), total: [6] };
   if (id === 'empty') return { cols: [s.unit, s.status, N(s.area, 1), C(s.estYear)], rows: on.filter((x) => x.state === 'vacant' || x.state === 'expired').map((x) => [M.short(x.u.code), s.state[x.state], x.u.size, Math.round(x.u.size * M.avgRate(m) * 12)]), total: [2, 3] };
   return { cols: [s.check, s.level, N(s.count), C(s.amount), s.where], rows: M.checks(m, TODAY, mapInfo?.units).filter((c) => c.count).map((c) => [s.checksT[c.id], s.levels[c.level], c.count, c.amount ? Math.round(c.amount) : '', c.refs.join(' ')]), total: [] };
 }
@@ -242,7 +243,7 @@ async function read(given) {
     const map = S.m ? null : await Promise.all([json('maps/mapping.json'), (S.server === 'sample' ? fetch('maps/floor.svg') : ask('/maps/floor.svg')).then((r) => { if (!r.ok) throw new Error(r.status); return r.text(); }).then(cleanSvg)]);
     if (round !== S.round) return; if (map) [mapInfo, mapFile] = map;
     const was = S.m, m = M.build(d, S.cur), diff = S.raw && d.mode === 'live' ? M.changes(S.m, m) : [], first = !S.m; S.raw = d; S.m = m; S.lost = 0;
-    for (const c of diff) { const of = [...m.leases, ...was.leases].find((l) => l.number === c.lease); for (const u of of?.units || []) S.flash.add(u); toast(t().change[c.id]({ ...c, short: of ? iso(M.names(of)) : '', text: c.id === 'newEnd' ? day(c.value) : c.id === 'rate' ? `${num(c.value, 4)} (${day(c.date)})` : `${cash(c.value || 0)} ${t().cur[c.currency] || ''}` })); }
+    for (const c of diff) { const of = [...m.leases, ...m.drafts, ...was.leases].find((l) => l.number === c.lease); for (const u of of?.units || []) S.flash.add(u); toast(t().change[c.id]({ ...c, short: of ? iso(M.names(of)) : '', text: c.id === 'newEnd' ? day(c.value) : c.id === 'rate' ? `${num(c.value, 4)} (${day(c.date)})` : `${cash(c.value || 0)} ${t().cur[c.currency] || ''}` })); }
     if (first || diff.length || S.tab !== 'map') draw(); else { frame(); if (!S.playing) syncMap(); }
   } catch { if (round !== S.round) return; if (S.m) { if (++S.lost >= 10) return signedOut('unreachable'); frame(); } else { $('#main').className = 'login-tab'; $('#main').replaceChildren(h('div', { class: 'failed' }, h('p', {}, t().error), h('button', { type: 'button', onclick: () => read() }, t().refresh))); } }
   finally { if (round === S.round) { S.busy = false; $('#refresh').disabled = false; } }

@@ -9,7 +9,7 @@ const sum = (list, f) => list.reduce((t, x) => t + (f(x) || 0), 0);
 export const ENDING_DAYS = 90;
 const DEAD = new Set(['CANCEL', 'CANCELLED', 'DRAFT']);
 
-// ---- rows of the Fusion query (K, C1..C15) to objects ----
+// ---- rows of the Fusion query (K, C1..C16) to objects ----
 export function fromRows(rows) {
   const n = (v) => (v === '' || v == null ? 0 : Number(v)), s = (v) => v ?? '';
   const pick = (k) => rows.filter((r) => r.K === k);
@@ -17,7 +17,7 @@ export function fromRows(rows) {
   const leases = pick('L').map((r) => ({ number: r.C1, id: s(r.C2), units: [...new Set(s(r.C3).split('|').filter(Boolean))], status: s(r.C4), start: s(r.C5), end: s(r.C6), customer: s(r.C7), account: s(r.C8), name: s(r.C9), currency: s(r.C10), rateType: s(r.C11), fixedRate: n(r.C12) || n(r.C13) }));
   const invoices = pick('I').map((r) => ({ number: r.C1, id: s(r.C2), date: s(r.C3), created: s(r.C4), customer: s(r.C5), amount: n(r.C6), tax: n(r.C7), balance: n(r.C8), complete: r.C9 === 'Y', currency: s(r.C10), itemIds: s(r.C11).split(' ').filter(Boolean), lease: s(r.C12), fxRate: n(r.C13), fxDate: s(r.C15) }));
   const byItem = new Map(invoices.flatMap((v) => v.itemIds.map((i) => [i, v.number])));
-  const items = pick('P').map((r) => ({ lease: r.C1, payment: s(r.C2), purpose: s(r.C3), type: s(r.C4), due: s(r.C5), from: s(r.C6), to: s(r.C7), amount: n(r.C8), approval: s(r.C9), ar: s(r.C10), id: s(r.C11), linked: !!r.C12, invoice: s(r.C12) || byItem.get(s(r.C11)) || '', currency: s(r.C13), fxRate: n(r.C14) }));
+  const items = pick('P').map((r) => ({ lease: r.C1, payment: s(r.C2), purpose: s(r.C3), type: s(r.C4), due: s(r.C5), from: s(r.C6), to: s(r.C7), amount: n(r.C8), approval: s(r.C9), ar: s(r.C10), id: s(r.C11), linked: !!r.C12, invoice: s(r.C12) || byItem.get(s(r.C11)) || '', currency: s(r.C13), fxRate: n(r.C14), unit: s(r.C16) }));
   const b = pick('B')[0], ledger = b ? { currency: s(b.C1), rateType: s(b.C2) } : null, rates = pick('R').map((r) => ({ date: s(r.C1), rate: n(r.C2) })).filter((r) => r.date && r.rate).sort((x, y) => x.date.localeCompare(y.date));
   return { units, leases, items, invoices, ledger, rates };
 }
@@ -27,8 +27,9 @@ export const kind = (i) => !i.type && !i.purpose ? 'other' : /DEPOSIT/i.test(i.t
 export const isBilled = (i) => i.approval === 'APPROVED' && (i.ar === 'INTERFACED' || i.ar === 'INPROCESS' || !!i.invoice);
 export const short = (code) => code.split('-').pop();
 export const names = (l) => l.units.map(short).join(' + ');
-// the part of a lease that belongs to one of its units, by area
+// the part of a payment that belongs to one unit of its lease. Fusion ties a payment to one unit (i.unit); a payment without one is divided by area
 export const share = (l, u) => l.size ? u.size / l.size : 1 / l.units.length;
+export const partOf = (i, l, u) => l.units.includes(i.unit) ? (i.unit === u.code ? 1 : 0) : share(l, u);
 export const zoneOf = (code) => code.split('-').slice(0, -1).join('-');
 const months = (l) => Math.max(1, Math.round((daysBetween(l.start, l.end) + 1) / 30.4375));
 
@@ -58,15 +59,17 @@ export function build(data, cur) {
   data = { ...data, items: data.items.map((i) => ({ ...i, ...money(i, curOf(i), i.due, billed(i), fixedOf.get(i.lease)) })), invoices: data.invoices.map((v) => ({ ...v, ...money(v, v.currency || base, v.date) })) };
   const units = data.units.filter((u) => u.leasable && u.active).sort((a, b) => a.code.localeCompare(b.code, 'en', { numeric: true }));
   const normLease = (l) => ({ ...l, units: l.units || (l.unit ? [l.unit] : []), fixedRate: validFx(l.fixedRate) });
-  const drafts = data.leases.map(normLease).filter((l) => l.status === 'DRAFT' && l.units.length);
+  const drafts = data.leases.map(normLease).filter((l) => l.status === 'DRAFT' && l.units.length), homeless = data.leases.map(normLease).filter((l) => !l.units.length && (l.status === 'DRAFT' || !DEAD.has(l.status)));
   const leases = data.leases.map(normLease).filter((l) => !DEAD.has(l.status) && l.units.length && l.start && l.end).map((l) => {
     const items = data.items.filter((i) => i.lease === l.number).sort((a, b) => a.due.localeCompare(b.due) || a.payment.localeCompare(b.payment));
     const size = sum(data.units.filter((u) => l.units.includes(u.code)), (u) => u.size);
     const yearly = (k) => sum(items.filter((i) => kind(i) === k), (i) => i.amount) / months(l) * 12;
     const rent = yearly('rent'), service = yearly('service'), own = (k) => sum(items.filter((i) => kind(i) === k), (i) => i.own.amount) / months(l) * 12;
-    return { ...l, unit: l.units[0], currency: l.currency || items[0]?.own.currency || base, items, size, rent, service, own: { rent: own('rent'), service: own('service') }, value: rent + service, perMeter: size ? rent / 12 / size : 0 };
+    // the same numbers for each unit of the lease: by[code]
+    const by = Object.fromEntries(data.units.filter((u) => l.units.includes(u.code)).map((u) => { const y = (k, v) => sum(items.filter((i) => kind(i) === k), (i) => v(i) * partOf(i, { ...l, size }, u)) / months(l) * 12, r = y('rent', (i) => i.amount), c = y('service', (i) => i.amount); return [u.code, { rent: r, service: c, own: { rent: y('rent', (i) => i.own.amount), service: y('service', (i) => i.own.amount) }, value: r + c, perMeter: u.size ? r / 12 / u.size : 0 }]; }));
+    return { ...l, unit: l.units[0], currency: l.currency || items[0]?.own.currency || base, items, size, by, rent, service, own: { rent: own('rent'), service: own('service') }, value: rent + service, perMeter: size ? rent / 12 / size : 0 };
   });
-  return { ...data, allUnits: data.units, units, leases, drafts, cur: on, baseCur: base, rates };
+  return { ...data, allUnits: data.units, units, leases, drafts, homeless, cur: on, baseCur: base, rates };
 }
 
 // what one unit looks like on a day: leased | ending | expired | upcoming | vacant
@@ -85,15 +88,15 @@ export function unitOn(m, code, day) {
 // billing of one unit on a day: none | clear | late
 export function billingOn(m, code, day) {
   const u = unitOn(m, code, day); if (!u.lease) return { state: 'none', late: [], lateAmount: 0 };
-  const unit = m.units.find((x) => x.code === code), mine = m.leases.filter((l) => l.units.includes(code)), open = (l) => l.items.filter((i) => i.due <= day && !isBilled(i)), late = mine.flatMap(open);
-  return { state: late.length ? 'late' : 'clear', late, lateAmount: sum(mine, (l) => sum(open(l), (i) => i.amount) * share(l, unit)) };
+  const unit = m.units.find((x) => x.code === code), mine = m.leases.filter((l) => l.units.includes(code)), open = (l) => l.items.filter((i) => i.due <= day && !isBilled(i) && partOf(i, l, unit) > 0), late = mine.flatMap(open);
+  return { state: late.length ? 'late' : 'clear', late, lateAmount: sum(mine, (l) => sum(open(l), (i) => i.amount * partOf(i, l, unit))) };
 }
 
 export function kpis(m, day) {
   const on = m.units.map((u) => ({ u, ...unitOn(m, u.code, day) })), busy = on.filter((x) => x.state === 'leased' || x.state === 'ending');
   const area = sum(m.units, (u) => u.size), busyArea = sum(busy, (x) => x.u.size), due = m.leases.flatMap((l) => l.items).filter((i) => i.due <= day);
   const late = due.filter((i) => !isBilled(i)), empty = on.filter((x) => x.state === 'vacant' || x.state === 'expired');
-  const rate = avgRate(m), part = (x) => x.lease.value * share(x.lease, x.u);          // a lease on three units is counted once
+  const rate = avgRate(m), part = (x) => x.lease.by[x.u.code].value;          // a lease on three units is counted once
   return {
     units: m.units.length, busy: busy.length, area, busyArea, occupancy: area ? busyArea / area : 0,
     value: sum(busy, part),
@@ -105,7 +108,7 @@ export function kpis(m, day) {
 }
 // average monthly rent for one square metre, weighted by area, over each unit's latest lease
 export function avgRate(m) {
-  const latest = new Map(); for (const l of [...m.leases].sort((a, b) => a.end.localeCompare(b.end))) if (l.rent && l.size) for (const c of l.units) latest.set(c, l);
+  const latest = new Map(); for (const l of [...m.leases].sort((a, b) => a.end.localeCompare(b.end))) for (const c of l.units) if (l.by[c]?.perMeter) latest.set(c, l.by[c]);
   const list = m.allUnits.filter((u) => latest.has(u.code)), size = sum(list, (u) => u.size); return size ? sum(list, (u) => latest.get(u.code).perMeter * u.size) / size : 0;
 }
 
@@ -142,10 +145,11 @@ export function checks(m, day, places) {
     { id: 'noRate', level: 'high', count: noRate.length, amount: sum(noRate, (i) => i.amount), refs: [...new Set(noRate.map((i) => i.lease))] },
     { id: 'oldRate', level: 'high', count: m.ledger && (!lastRate || lastRate < day) ? 1 : 0, amount: 0, refs: lastRate ? [lastRate] : [] },
     { id: 'late', level: 'high', count: late.length, amount: sum(late, (i) => i.amount), refs: [...new Set(late.map((i) => i.lease))] },
-    { id: 'expired', level: 'high', count: expired.length, amount: sum(expired, (x) => x.lease.value * share(x.lease, x.u)), refs: [...new Set(expired.map((x) => x.lease.number))] },
+    { id: 'expired', level: 'high', count: expired.length, amount: sum(expired, (x) => x.lease.by[x.u.code].value), refs: [...new Set(expired.map((x) => x.lease.number))] },
     { id: 'noTax', level: 'high', count: noTax.length, amount: sum(noTax, (v) => v.amount), refs: noTax.map((v) => v.number) },
     { id: 'wrongTax', level: 'high', count: wrongTax.length, amount: sum(wrongTax, (v) => v.amount), refs: wrongTax.map((v) => v.number) },
     { id: 'wrongFx', level: 'high', count: wrongFx.length, amount: sum(wrongFx, (v) => v.amount), refs: wrongFx.map((v) => v.number) },
+    { id: 'noUnit', level: 'mid', count: m.homeless.length, amount: 0, refs: m.homeless.map((l) => l.number) },
     { id: 'noPlace', level: 'mid', count: lost.length, amount: 0, refs: lost.map((u) => short(u.code)) },
     { id: 'old', level: 'mid', count: old.length, amount: sum(old, (v) => v.amount), refs: old.map((v) => v.number) },
     { id: 'loose', level: 'mid', count: loose.length, amount: sum(loose, (i) => i.amount), refs: [...new Set(loose.map((i) => i.lease))] },
@@ -157,6 +161,8 @@ export function checks(m, day, places) {
 export function changes(a, b) {
   if (!a || !b) return [];
   const out = [], was = new Map(a.leases.map((l) => [l.number, l]));
+  const known = new Set([...a.drafts, ...a.homeless].map((l) => l.number));
+  for (const l of [...b.drafts, ...b.homeless]) if (l.status === 'DRAFT' && !known.has(l.number)) out.push({ id: 'newDraft', lease: l.number, unit: l.units[0] || '' });
   for (const l of b.leases) {
     const o = was.get(l.number);
     if (!o) { out.push({ id: 'newLease', lease: l.number, unit: l.unit }); continue; }
