@@ -4,10 +4,10 @@
 //   api.status(id)        returns { status } of a request
 //   tell(key, { state, id, status })   state: run, ok, bad
 // A step that writes is never sent again by itself. When something is not as expected the run stops with { why }, and nothing after it is sent.
-import { preview, canSend, holdPlan, approvals } from './rules.js?v=7da6f88d';
-import { csv, zip, CSV_NAME } from './fbdi.js?v=7da6f88d';
-import { ending } from './fusion.js?v=7da6f88d';
-import { isHeld } from './model.js?v=7da6f88d';
+import { preview, canSend, holdPlan, approvals } from './rules.js?v=6e15eae1';
+import { csv, zip, CSV_NAME } from './fbdi.js?v=6e15eae1';
+import { ending } from './fusion.js?v=6e15eae1';
+import { isHeld } from './model.js?v=6e15eae1';
 
 const EVERY = 3000, LIMIT = 400, wait = (ms) => new Promise((r) => setTimeout(r, ms));          // a job is followed for 20 minutes
 const stop = (why, more = {}) => Object.assign(new Error(why), { why, ...more });

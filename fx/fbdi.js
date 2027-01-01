@@ -1,5 +1,5 @@
 // Makes the file that Fusion imports: FlaRevenueMiscPaymentsInt.csv inside a ZIP. No screen code and no calls here.
-import { madeNumber } from './rules.js?v=7da6f88d';
+import { madeNumber } from './rules.js?v=6e15eae1';
 
 // The columns of the file, in the order of Oracle's control file FlaRevenueMiscPaymentsInt.ctl (2024/12/20). The control file fills SCHEDULE_TYPE_CODE, MISC_PAYMENT_TYPE_CODE, ACTION_TYPE_CODE
 // and the columns after ATTRIBUTE_DATE5 by itself, so they are not in the file. The purpose comes before the type.

@@ -1,10 +1,10 @@
 // The screen: it shows the preview, takes a rate typed by hand, asks for a clear yes, and shows each step of a run on Fusion. The rules are in rules.js, the steps in run.js, and the server is behind client.js.
-import { T } from './strings.js?v=7da6f88d';
-import * as R from './rules.js?v=7da6f88d';
-import * as Run from './run.js?v=7da6f88d';
-import { csv, zip, CSV_NAME } from './fbdi.js?v=7da6f88d';
-import { api, leave, signedIn, signIn, signOut, store } from './client.js?v=7da6f88d';
-import { kind } from './model.js?v=7da6f88d';
+import { T } from './strings.js?v=6e15eae1';
+import * as R from './rules.js?v=6e15eae1';
+import * as Run from './run.js?v=6e15eae1';
+import { csv, zip, CSV_NAME } from './fbdi.js?v=6e15eae1';
+import { api, leave, signedIn, signIn, signOut, store } from './client.js?v=6e15eae1';
+import { kind } from './model.js?v=6e15eae1';
 
 const $ = (id) => document.getElementById(id), h = (tag, props = {}, ...kids) => { const e = document.createElement(tag); for (const [k, v] of Object.entries(props)) { if (v == null || v === false) continue; if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (k === 'class') e.className = v; else e.setAttribute(k, v === true ? '' : v); } e.append(...kids.flat().filter((x) => x != null && x !== false && x !== '')); return e; };
 const ltr = (s) => h('bdi', { dir: 'ltr' }, String(s)), money = (n) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), rateText = (n) => n.toLocaleString('en-US', { maximumFractionDigits: 6, useGrouping: false });
@@ -24,7 +24,7 @@ function rateInfo(r) {
   if (r.source === 'manual') return [h('div', {}, h('span', { class: 'manual' }, s.source.manual)), h('small', {}, s.original + ' ', r.proposed ? from(r.proposed) : s.noOriginal), !r.proposed && last && h('small', {}, last), r.far && h('small', { class: 'bad' }, s.far), h('button', { type: 'button', class: 'quiet', onclick: () => reset(r.id) }, r.proposed ? s.reset : s.clear)];
   return r.proposed ? [h('small', {}, s.source[r.proposed.source])] : [h('small', {}, s.noOriginal), last && h('small', {}, last)];
 }
-const stateInfo = (r) => { const f = S.files[r.id]; return [h('span', { class: 'tag ' + r.state }, t().state[r.state]), r.issues.map((i) => h('small', {}, t().issue[i])), r.by && h('small', {}, t().by + ' ', ltr(r.by.number), r.sure ? '' : ` (${t().byGuess})`), f && !r.by && h('small', {}, `${f.sent ? t().sent : t().file} ${day(f.day)}`)]; };
+const stateInfo = (r) => { const f = S.files[r.id]; return [h('span', { class: 'tag ' + r.state }, t().state[r.state]), r.issues.map((i) => h('small', {}, t().issue[i], i === 'twice' && ' ', i === 'twice' && ltr(r.maybe.join(', ')))), r.by && h('small', {}, t().by + ' ', ltr(r.by.number), r.sure ? '' : ` (${t().byGuess})`), f && !r.by && h('small', {}, `${f.sent ? t().sent : t().file} ${day(f.day)}`)]; };
 function row(r) {
   const s = t(), name = `${s.col.lease} ${r.lease}، ${r.number}`, box = h('input', { type: 'checkbox', 'aria-label': `${s.pick}، ${name}`, onchange: () => { S.pick[r.id] = box.checked; totals(); } });
   const rate = r.by ? null : h('input', { type: 'text', inputmode: 'decimal', autocomplete: 'off', 'aria-label': `${s.col.rate}، ${name}`, oninput: () => type(r.id, rate.value), onchange: () => { if (!rate.value.trim()) show(r.id, true); } });
@@ -82,7 +82,7 @@ function table(on) {
 const againNote = (on) => { const n = on.filter((r) => S.files[r.id]).length; return n && h('p', { class: 'warn' }, t().again(n)); };
 function askConvert() {
   const s = t(), on = chosen(), holds = R.holdPlan(on, S.rows), sum = R.total(on, (r) => r.pounds);
-  look(s.ask.convert, [table(on), holds.length && h('p', {}, h('b', {}, s.ask.holds), ...holds.map((x) => h('small', {}, h('br'), ltr(x.lease), ` · ${day(x.due)}`, x.along.length ? ` · ${s.ask.along(x.along.join('، '))}` : ''))), againNote(on), account()], s.ask.goConvert(on.length, money(sum)), () => go('convert', Run.convertSteps(on, S.rows), (o) => Run.convert({ ...o, chosen: on, typed: { ...S.typed } }), on, sum));
+  look(s.ask.convert, [table(on), holds.length && h('p', {}, h('b', {}, s.ask.holds), ...holds.map((x) => h('small', {}, h('br'), ltr(x.lease), ` · ${day(x.due)}`, x.along.length ? ` · ${s.ask.along(x.along.join('، '))}` : ''))), againNote(on), account(), holds.length && h('p', { class: 'warn' }, s.ask.holdFinal)], s.ask.goConvert(on.length, money(sum)), () => go('convert', Run.convertSteps(on, S.rows), (o) => Run.convert({ ...o, chosen: on, typed: { ...S.typed } }), on, sum));
 }
 function askApprove() {
   const s = t(), all = waiting(), off = new Set(all.filter((x) => x.inTheWay.length).map((x) => x.key)), on = () => all.filter((x) => !off.has(x.key));

@@ -1,6 +1,6 @@
 // The only file of this screen that talks to its server. The sign-in is a ticket that ends after four hours; no password is kept in the page.
 // The ticket stays in the browser (localStorage), so the page opens with live data when it is opened again. A page inside another one may have no storage: then it stays in memory only.
-import { API } from './config.js?v=7da6f88d';
+import { API } from './config.js?v=6e15eae1';
 
 export const store = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch { /* no storage here */ } } };
 const KEY = 'fx-ticket', SPARE = 10 * 60000; let mine = null;          // a ticket with less than ten minutes left is not used, because a run must not end in the middle

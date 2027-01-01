@@ -1,6 +1,6 @@
 // The rules of the dollar to pound screen: which payment is ready, at which rate, and how many pounds. No screen code and no calls here,
 // so it can be tested with node --test and moved to another front end as it is. It shares the rules of hold and of matching with the dashboard.
-import { isBilled, isHeld, pairHeld, rateOn } from './model.js?v=7da6f88d';
+import { isBilled, isHeld, pairHeld, rateOn } from './model.js?v=6e15eae1';
 
 // ---- rows of the USD_TO_EGP query (K, C1..C26) to objects ----
 export function fromRows(rows) {
@@ -60,19 +60,21 @@ const notDollars = (data, d) => [...data.made, ...data.other || []].filter(sameD
 // ---- the preview ----
 // state: ready (held, has all it needs) | hold (must be held first) | blocked (see issues) | made (held, and its pound payment waits for approval) | done (held, and its pound payment is approved)
 // issues: doubled = the pound payment exists but the dollar one is not held, so both would be invoiced | approved = on its way to an invoice in dollars | lease = not active | amount | template | rate
+//         twice = a pound payment made by hand has the same lease, day, type and template, and no dollar payment matches it: it may be the one of this payment at a rate that nobody typed here,
+//         so a second one could charge the tenant twice. Only unmatched ones count, because a lease can have several payments of one kind on one day. Typing its real rate matches the two
 //         accounts = no Receivables or no Revenue account on the payment and on its template, and the import refuses such a line
 //         mixed = another payment of this lease on this day is not in dollars, and the hold job would stop it too | stopped = the pound payment itself is on hold
 // A payment that has its pound payment shows the real amount of that one, and has no rate here.
 // typed: { payment id: rate typed by the accountant }. A 0 means that something wrong is typed there: then there is no rate at all, and not the proposed one
 export function preview(data, typed = {}) {
-  const pairs = replacements(data, typed);
+  const pairs = replacements(data, typed), used = new Set([...pairs.values()].map((p) => p.by)), loose = data.made.filter((m) => !used.has(m) && !/^USD-\d+$/.test(m.number));
   return data.dollars.map((d) => {
-    const held = isHeld(d), pair = pairs.get(d.id), { proposed, last } = proposedRate(d, data.rates), own = typed[d.id] > 0 && typed[d.id] !== proposed?.rate ? typed[d.id] : 0;
+    const held = isHeld(d), pair = pairs.get(d.id), maybe = pair ? [] : loose.filter((m) => sameDay(d)(m) && m.type === d.type && m.template === d.template), { proposed, last } = proposedRate(d, data.rates), own = typed[d.id] > 0 && typed[d.id] !== proposed?.rate ? typed[d.id] : 0;
     const rate = pair || typed[d.id] === 0 ? 0 : own || proposed?.rate || 0, ref = proposed?.rate || last?.rate || 0;
     const stop = pair && !held ? ['doubled'] : pair ? [] : [!/^ACT/.test(d.leaseStatus) && 'lease', !held && /^(APPROVED|PROCESSED)/.test(d.approval) && 'approved', !(d.amount > 0) && 'amount'].filter(Boolean);
-    const miss = pair ? [isHeld(pair.by) && held && 'stopped'].filter(Boolean) : [!d.template && 'template', !(d.arAccount && d.revAccount) && 'accounts', !rate && 'rate', !held && !stop.length && notDollars(data, d).length && 'mixed'].filter(Boolean);
+    const miss = pair ? [isHeld(pair.by) && held && 'stopped'].filter(Boolean) : [!d.template && 'template', !(d.arAccount && d.revAccount) && 'accounts', maybe.length && 'twice', !rate && 'rate', !held && !stop.length && notDollars(data, d).length && 'mixed'].filter(Boolean);
     const state = pair && held ? /^(APPROVED|PROCESSED)/.test(pair.by.approval) && !isHeld(pair.by) ? 'done' : 'made' : stop.length || (held && miss.length) ? 'blocked' : held ? 'ready' : 'hold';
-    return { ...d, held, by: pair?.by || null, sure: !!pair?.sure, proposed, last, rate, source: !rate ? '' : own ? 'manual' : proposed.source, far: !!(rate && own && ref && Math.abs(own / ref - 1) > FAR), pounds: pair ? pair.by.amount : rate ? pounds(d.amount, rate) : 0, state, issues: [...stop, ...miss] };
+    return { ...d, held, by: pair?.by || null, sure: !!pair?.sure, maybe: maybe.map((m) => m.number), proposed, last, rate, source: !rate ? '' : own ? 'manual' : proposed.source, far: !!(rate && own && ref && Math.abs(own / ref - 1) > FAR), pounds: pair ? pair.by.amount : rate ? pounds(d.amount, rate) : 0, state, issues: [...stop, ...miss] };
   }).sort((a, b) => a.due.localeCompare(b.due) || a.lease.localeCompare(b.lease, 'en', { numeric: true }) || a.number.localeCompare(b.number, 'en', { numeric: true }));
 }
 // a payment that can be sent to Fusion from here: held already, or only the hold is missing
