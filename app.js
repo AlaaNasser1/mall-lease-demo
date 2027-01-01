@@ -1,7 +1,7 @@
-import { API } from './config.js?v=5141f998';
-import { T } from './strings.js?v=5141f998';
-import * as M from './model.js?v=5141f998';
-import { FloorMap, panZoom, floorBox, cleanSvg, autoLink, SHAPES, ICONS } from './map.js?v=5141f998';
+import { API } from './config.js?v=1444ae8b';
+import { T } from './strings.js?v=1444ae8b';
+import * as M from './model.js?v=1444ae8b';
+import { FloorMap, panZoom, floorBox, cleanSvg, autoLink, SHAPES, ICONS } from './map.js?v=1444ae8b';
 
 const $ = (s, r = document) => r.querySelector(s);
 const h = (tag, props = {}, ...kids) => { const e = document.createElement(tag); for (const [k, v] of Object.entries(props)) { if (v == null || v === false) continue; if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (k === 'class') e.className = v; else if (k in e && k !== 'list' && typeof v !== 'string') e[k] = v; else e.setAttribute(k, v); } e.append(...kids.flat().filter((x) => x != null && x !== false)); return e; };
@@ -60,7 +60,7 @@ function tiles() {
     tile(s.k.late, compact(k.late), cur, `${other(k.lateBase)}${k.lateCount} ${s.payments}`, k.late ? 'warn' : ''),
     k.expired ? tile(s.k.expired, String(k.expired), '', `${compact(k.expiredValue)} ${cur} ${s.perYear}`, 'bad') : tile(s.k.ending, String(k.ending), '', k.ending ? `${compact(k.endingValue)} ${cur} ${s.perYear}` : s.noneEnding, k.ending ? 'warn' : ''),
     tile(s.k.empty, compact(k.emptyValue), cur, s.estimate),
-    S.m.ledger && tile(s.k.rate, fx ? num(fx.rate, 4) : '–', fx ? s.cur.EGP : '', fx ? `${fx.exact ? '' : s.lastRate + ' '}${day(fx.date)}` : s.noRates, fx?.exact ? '' : 'warn'));
+    S.m.ledger && tile(s.k.rate, fx ? num(fx.rate, 4) : '–', fx ? s.cur.EGP : '', fx ? `${s.lastRate} ${day(fx.date)}` : s.noRates, fx?.exact ? '' : 'warn'));
 }
 
 // ---- map tab ----
