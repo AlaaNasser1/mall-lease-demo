@@ -4,10 +4,10 @@
 //   api.status(id)        returns { status } of a request
 //   tell(key, { state, id, status })   state: run, ok, bad
 // A step that writes is never sent again by itself. When something is not as expected the run stops with { why }, and nothing after it is sent.
-import { preview, canSend, holdPlan, approvals } from './rules.js?v=6e15eae1';
-import { csv, zip, CSV_NAME } from './fbdi.js?v=6e15eae1';
-import { ending } from './fusion.js?v=6e15eae1';
-import { isHeld } from './model.js?v=6e15eae1';
+import { preview, canSend, holdPlan, approvals } from './rules.js?v=c3862a57';
+import { csv, zip, CSV_NAME } from './fbdi.js?v=c3862a57';
+import { ending } from './fusion.js?v=c3862a57';
+import { isHeld } from './model.js?v=c3862a57';
 
 const EVERY = 3000, LIMIT = 400, wait = (ms) => new Promise((r) => setTimeout(r, ms));          // a job is followed for 20 minutes
 const stop = (why, more = {}) => Object.assign(new Error(why), { why, ...more });
@@ -42,7 +42,7 @@ export const approveSteps = (groups) => [{ key: 'start', name: 'start' }, ...gro
 
 // Action 1: hold what is not held, then make the pound payments. chosen = the rows that the person saw and confirmed, typed = the manual rates.
 export async function convert({ chosen, typed, api, tell, pause = wait, at = new Date() }) {
-  const o = { api, tell, pause }, seen = (r) => [r.leaseId, r.due, r.amount, r.rate, r.pounds, r.template, r.arAccount, r.revAccount, r.state].join('|'), now = (data) => { const rows = preview(data, typed); return { rows, mine: chosen.map((c) => rows.find((r) => r.id === c.id)) }; };
+  const o = { api, tell, pause }, seen = (r) => [r.leaseId, r.due, r.amount, r.rate, r.pounds, r.template, r.arAccount, r.revAccount, r.taxCode, r.tax, r.state].join('|'), now = (data) => { const rows = preview(data, typed); return { rows, mine: chosen.map((c) => rows.find((r) => r.id === c.id)) }; };
   if (!chosen.length || !chosen.every(canSend)) throw stop('input');
   // the same payments, as Fusion has them at this moment: somebody else can have changed one since the page was read
   let data = await see(o, 'start', (d) => now(d).mine.map((r, i) => (!r || seen(r) !== seen(chosen[i])) && chosen[i].number).filter(Boolean), 'changed', {}, 1), { rows, mine } = now(data);

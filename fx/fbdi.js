@@ -1,5 +1,5 @@
 // Makes the file that Fusion imports: FlaRevenueMiscPaymentsInt.csv inside a ZIP. No screen code and no calls here.
-import { madeNumber } from './rules.js?v=6e15eae1';
+import { madeNumber } from './rules.js?v=c3862a57';
 
 // The columns of the file, in the order of Oracle's control file FlaRevenueMiscPaymentsInt.ctl (2024/12/20). The control file fills SCHEDULE_TYPE_CODE, MISC_PAYMENT_TYPE_CODE, ACTION_TYPE_CODE
 // and the columns after ATTRIBUTE_DATE5 by itself, so they are not in the file. The purpose comes before the type.
@@ -11,18 +11,19 @@ export const COLUMNS = [
   'PRODUCT_CATEGORY', 'PRODUCT_FISCAL_CLASSIFICATION', 'PRODUCT_TYPE', 'TRX_BUSINESS_CATEGORY', 'USER_DEFINED_FISCAL_CLASS', 'WITHHOLDING_TAX_GROUP_ID', 'WITHHOLDING_TAX_GROUP_NAME', 'DOCUMENT_SUB_TYPE', 'FIRST_PTY_REG_ID', 'FIRST_PTY_REG_NUM', 'THIRD_PTY_REG_ID', 'THIRD_PTY_REG_NUM',
   'IMPORT_REQUEST_ID', 'IMPORT_STATUS_CODE', 'ATTRIBUTE_CATEGORY', ...some('ATTRIBUTE_CHAR', 15), ...some('ATTRIBUTE_NUMBER', 5), ...some('ATTRIBUTE_DATE', 5),
 ];
-const LONGEST = { BU_NAME: 240, LEASE_NUMBER: 30, ASSET_NUMBER: 30, PAYMENT_TEMPLATE_NAME: 300, PAYMENT_PURPOSE_CODE: 30, PAYMENT_TYPE_CODE: 30, BILL_CUSTOMER_ACCOUNT_NUMBER: 30, BILL_CUSTOMER_SITE_NUMBER: 30, SHIP_CUSTOMER_SITE_NUMBER: 30, MISC_PAYMENT_NUMBER: 30 };
+const LONGEST = { BU_NAME: 240, LEASE_NUMBER: 30, ASSET_NUMBER: 30, PAYMENT_TEMPLATE_NAME: 300, PAYMENT_PURPOSE_CODE: 30, PAYMENT_TYPE_CODE: 30, BILL_CUSTOMER_ACCOUNT_NUMBER: 30, BILL_CUSTOMER_SITE_NUMBER: 30, SHIP_CUSTOMER_SITE_NUMBER: 30, MISC_PAYMENT_NUMBER: 30, TAX_CLASSIFICATION_CODE: 50 };
 const NEEDED = ['INTERFACE_MISC_PAYMENT_ID', 'BU_NAME', 'LEASE_NUMBER', 'PAYMENT_TEMPLATE_NAME', 'PAYMENT_DUE_DATE', 'PAYMENT_AMOUNT', 'CURRENCY_CODE', 'ACCOUNT_CODE_COMBINATION_1', 'ACCOUNT_CODE_COMBINATION_2'];          // the columns with a star in Oracle's template, the id, and the two accounts that Fusion refuses a line without
 export const CSV_NAME = 'FlaRevenueMiscPaymentsInt.csv';
 
 // One ready payment of the preview as one line. Pounds are the currency of the ledger, so there is no conversion rate.
 // The template name is the one of the held dollar payment, letter by letter, and so are the accounts: 1 = Receivables, 2 = Revenue.
+// The tax classification is the one of the dollar payment too. A payment made without it has none, and Receivables then adds no tax to its invoice.
 // The id of that payment is in two columns, but Fusion gives the payment its own number (Manual-...) and leaves ATTRIBUTE_NUMBER1 empty, so nothing may depend on them.
 export const line = (r, bu) => ({
   INTERFACE_MISC_PAYMENT_ID: r.id, BU_NAME: bu, LEASE_NUMBER: r.lease, ASSET_NUMBER: r.asset, PAYMENT_TEMPLATE_NAME: r.template, PAYMENT_PURPOSE_CODE: r.purpose, PAYMENT_TYPE_CODE: r.type,
   BILL_CUSTOMER_ACCOUNT_NUMBER: r.account, BILL_CUSTOMER_SITE_NUMBER: r.billSite, SHIP_CUSTOMER_SITE_NUMBER: r.shipSite, PAYMENT_DUE_DATE: r.due.replace(/-/g, '/'), PAYMENT_AMOUNT: r.pounds.toFixed(2), CURRENCY_CODE: 'EGP',
   ACCOUNT_CODE_COMBINATION_1: r.arAccount, ACCOUNT_CODE_COMBINATION_2: r.revAccount,
-  MISC_PAYMENT_NUMBER: madeNumber(r), ATTRIBUTE_NUMBER1: r.id,
+  MISC_PAYMENT_NUMBER: madeNumber(r), TAX_CLASSIFICATION_CODE: r.taxCode, ATTRIBUTE_NUMBER1: r.id,
 });
 // A line stops after its last value. The line end is LF: with CRLF the loader would read the CR as a part of ATTRIBUTE_NUMBER1.
 const cell = (v) => /[",\r\n]|^\s|\s$/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v, LAST = COLUMNS.indexOf('ATTRIBUTE_NUMBER1') + 1;

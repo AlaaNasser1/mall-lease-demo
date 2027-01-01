@@ -1,16 +1,16 @@
 // The rules of the dollar to pound screen: which payment is ready, at which rate, and how many pounds. No screen code and no calls here,
 // so it can be tested with node --test and moved to another front end as it is. It shares the rules of hold and of matching with the dashboard.
-import { isBilled, isHeld, pairHeld, rateOn } from './model.js?v=6e15eae1';
+import { isBilled, isHeld, pairHeld, rateOn } from './model.js?v=c3862a57';
 
-// ---- rows of the USD_TO_EGP query (K, C1..C26) to objects ----
+// ---- rows of the USD_TO_EGP query (K, C1..C28) to objects ----
 export function fromRows(rows) {
   const s = (v) => v ?? '', n = (v) => (v === '' || v == null ? 0 : Number(v)), pick = (k) => rows.filter((r) => r.K === k), b = pick('B')[0] || {};
   const pay = (r) => ({
     lease: s(r.C1), leaseId: s(r.C2), leaseStatus: s(r.C3), leaseName: s(r.C4), customer: s(r.C5), account: s(r.C6), billSite: s(r.C7), shipSite: s(r.C8), id: s(r.C9), number: s(r.C10), due: s(r.C11), amount: n(r.C12),
-    approval: s(r.C13), ar: s(r.C14), eligible: s(r.C15), type: s(r.C16), purpose: s(r.C17), asset: s(r.C18), unit: s(r.C19), template: s(r.C20), fixedRate: n(r.C21), from: s(r.C22), to: s(r.C23), link: s(r.C24), arAccount: s(r.C25), revAccount: s(r.C26),
+    approval: s(r.C13), ar: s(r.C14), eligible: s(r.C15), type: s(r.C16), purpose: s(r.C17), asset: s(r.C18), unit: s(r.C19), template: s(r.C20), fixedRate: n(r.C21), from: s(r.C22), to: s(r.C23), link: s(r.C24), arAccount: s(r.C25), revAccount: s(r.C26), taxCode: s(r.C27), taxRate: n(r.C28),
   });
   return {
-    bu: { name: s(b.C1), id: s(b.C2), currency: s(b.C3), rateType: s(b.C4) },
+    bu: { name: s(b.C1), id: s(b.C2), currency: s(b.C3), rateType: s(b.C4), taxed: b.C5 === 'TAX' },          // taxed = the query on Fusion tells the tax, so an empty code means that there is none
     dollars: pick('D').map((r) => ({ ...pay(r), currency: 'USD' })), made: pick('M').map((r) => ({ ...pay(r), currency: 'EGP', manual: 'MANUAL' })), other: pick('S').map(pay),
     rates: pick('R').map((r) => ({ date: s(r.C1), rate: n(r.C2) })).filter((r) => r.date && r.rate > 0).sort((x, y) => x.date.localeCompare(y.date)),
   };
@@ -23,6 +23,8 @@ export function pounds(amount, rate) {
   const a = whole(amount), r = whole(rate); if (!a || !r) return 0;
   const d = a.d + r.d, p = a.n * r.n; return Number(d <= 2 ? p * 10n ** BigInt(2 - d) : (p + 5n * 10n ** BigInt(d - 3)) / 10n ** BigInt(d - 2)) / 100;
 }
+// the tax on an amount in pounds, added to it. rate = percent
+export const taxOn = (amount, rate) => pounds(amount, Number((rate / 100).toFixed(8)));
 export const total = (list, f) => list.reduce((t, x) => t + Math.round(f(x) * 100), 0) / 100;
 
 // A rate typed by a person. Arabic digits are fine; a comma is refused, because it can mean a thousand or a decimal point.
@@ -65,6 +67,7 @@ const notDollars = (data, d) => [...data.made, ...data.other || []].filter(sameD
 //         accounts = no Receivables or no Revenue account on the payment and on its template, and the import refuses such a line
 //         mixed = another payment of this lease on this day is not in dollars, and the hold job would stop it too | stopped = the pound payment itself is on hold
 // A payment that has its pound payment shows the real amount of that one, and has no rate here.
+// taxCode, tax = the tax classification of the line that will be invoiced, and its amount in pounds. untaxed = the pound payment has no classification although the dollar one has: its invoice would have no tax
 // typed: { payment id: rate typed by the accountant }. A 0 means that something wrong is typed there: then there is no rate at all, and not the proposed one
 export function preview(data, typed = {}) {
   const pairs = replacements(data, typed), used = new Set([...pairs.values()].map((p) => p.by)), loose = data.made.filter((m) => !used.has(m) && !/^USD-\d+$/.test(m.number));
@@ -74,9 +77,12 @@ export function preview(data, typed = {}) {
     const stop = pair && !held ? ['doubled'] : pair ? [] : [!/^ACT/.test(d.leaseStatus) && 'lease', !held && /^(APPROVED|PROCESSED)/.test(d.approval) && 'approved', !(d.amount > 0) && 'amount'].filter(Boolean);
     const miss = pair ? [isHeld(pair.by) && held && 'stopped'].filter(Boolean) : [!d.template && 'template', !(d.arAccount && d.revAccount) && 'accounts', maybe.length && 'twice', !rate && 'rate', !held && !stop.length && notDollars(data, d).length && 'mixed'].filter(Boolean);
     const state = pair && held ? /^(APPROVED|PROCESSED)/.test(pair.by.approval) && !isHeld(pair.by) ? 'done' : 'made' : stop.length || (held && miss.length) ? 'blocked' : held ? 'ready' : 'hold';
-    return { ...d, held, by: pair?.by || null, sure: !!pair?.sure, maybe: maybe.map((m) => m.number), proposed, last, rate, source: !rate ? '' : own ? 'manual' : proposed.source, far: !!(rate && own && ref && Math.abs(own / ref - 1) > FAR), pounds: pair ? pair.by.amount : rate ? pounds(d.amount, rate) : 0, state, issues: [...stop, ...miss] };
+    const egp = pair ? pair.by.amount : rate ? pounds(d.amount, rate) : 0, of = pair ? pair.by : d;
+    return { ...d, held, by: pair?.by || null, sure: !!pair?.sure, maybe: maybe.map((m) => m.number), proposed, last, rate, source: !rate ? '' : own ? 'manual' : proposed.source, far: !!(rate && own && ref && Math.abs(own / ref - 1) > FAR), pounds: egp, taxCode: of.taxCode, taxRate: of.taxRate, tax: of.taxCode && of.taxRate ? taxOn(egp, of.taxRate) : 0, untaxed: !!(data.bu?.taxed && pair && d.taxCode && !of.taxCode), state, issues: [...stop, ...miss] };
   }).sort((a, b) => a.due.localeCompare(b.due) || a.lease.localeCompare(b.lease, 'en', { numeric: true }) || a.number.localeCompare(b.number, 'en', { numeric: true }));
 }
+// What the screen shows, and the only payments it can send: due from one day to another, both included, and of one lease. An empty from or lease leaves nothing out.
+export const within = (rows, { from, until, lease }) => rows.filter((r) => r.due >= (from || '') && r.due <= until && (!lease || r.lease === lease));
 // a payment that can be sent to Fusion from here: held already, or only the hold is missing
 export const canSend = (r) => r.state === 'ready' || (r.state === 'hold' && !r.issues.length);
 
