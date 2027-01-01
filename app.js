@@ -1,3 +1,4 @@
+import { API } from './config.js';
 import { T } from './strings.js';
 import * as M from './model.js';
 import { FloorMap, panZoom, floorBox, cleanSvg, autoLink, SHAPES, ICONS } from './map.js';
@@ -9,7 +10,7 @@ const compact = (n) => Math.abs(n) >= 1e6 ? num(n / 1e6, 2) + 'M' : Math.abs(n) 
 const pct = (n) => num(n * 100, 0) + '%';
 const LOCAL = ['localhost', '127.0.0.1'].includes(location.hostname);
 const now = new Date(), TODAY = new URLSearchParams(location.search).get('today') || `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-const S = { lang: localStorage.getItem('lang') || 'ar', tab: 'map', mode: 'status', unit: null, day: new URLSearchParams(location.search).get('day') || TODAY, report: 'roll', raw: null, m: null, server: null, user: null, lost: false, tries: 0, playing: null, flash: new Set() };
+const S = { lang: localStorage.getItem('lang') || 'ar', tab: 'map', mode: 'status', unit: null, day: new URLSearchParams(location.search).get('day') || TODAY, report: 'roll', raw: null, m: null, server: null, user: null, lost: 0, tries: 0, playing: null, flash: new Set() };
 const t = () => T[S.lang];
 const day = (s) => s ? M.toDate(s).toLocaleDateString(S.lang === 'ar' ? 'ar-EG-u-nu-latn' : 'en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : '';
 const ltr = (s) => h('bdi', { dir: 'ltr' }, s);
@@ -177,21 +178,24 @@ function setup() {
 
 // ---- data ----
 function toast(text) { const e = h('p', {}, text); $('#toasts').append(e); setTimeout(() => e.remove(), 9000); }
-async function json(url) { const r = await fetch(url, { cache: 'no-store' }); if (!r.ok) throw new Error(r.status); return r.json(); }
+// On the published page the sign-in is a sealed ticket from the cloud worker. It stays in this tab only and ends after four hours.
+const ticket = { get: () => API && sessionStorage.getItem('ticket'), set: (v) => v ? sessionStorage.setItem('ticket', v) : sessionStorage.removeItem('ticket') };
+const ask = (url, o = {}) => fetch(API + url, { cache: 'no-store', ...o, headers: { ...o.headers, ...(ticket.get() ? { Authorization: 'Bearer ' + ticket.get() } : {}) } });
+async function json(url) { const r = await (S.server === 'sample' ? fetch(url, { cache: 'no-store' }) : ask('/' + url)); if (!r.ok) throw new Error(r.status); return r.json(); }
 // The numbers come from Fusion only, and only for a person Fusion let in.
-async function read() {
+async function read(given) {
   $('#refresh').disabled = true;
   try {
-    let d; if (S.server === 'sample') d = await json('data/sample.json'); else { const r = await fetch('/api/data', { cache: 'no-store' }); if (r.status === 401) return signedOut('ended'); if (!r.ok) throw new Error(r.status); d = await r.json(); }
-    if (!S.m) [mapInfo, mapFile] = await Promise.all([json('maps/mapping.json'), fetch('maps/floor.svg', { cache: 'no-store' }).then((r) => r.text()).then(cleanSvg)]);
-    const m = M.build(d), diff = S.raw && d.mode === 'live' ? M.changes(S.m, m) : [], first = !S.m; S.raw = d; S.m = m; S.lost = false;
+    let d; if (S.server === 'sample') d = await json('data/sample.json'); else if (given?.units) d = given; else { const r = await ask('/api/data'); if (r.status === 401) return signedOut('ended'); d = await r.json(); if (!r.ok) { if (d.why === 'fault') S.lost += 3; throw new Error(d.why); } }          // three faults in a row sign out, so a changed password is not tried for long
+    if (!S.m) [mapInfo, mapFile] = await Promise.all([json('maps/mapping.json'), (S.server === 'sample' ? fetch('maps/floor.svg') : ask('/maps/floor.svg')).then((r) => r.text()).then(cleanSvg)]);
+    const m = M.build(d), diff = S.raw && d.mode === 'live' ? M.changes(S.m, m) : [], first = !S.m; S.raw = d; S.m = m; S.lost = 0;
     for (const c of diff) { S.flash.add(c.unit); toast(t().change[c.id]({ ...c, short: M.short(c.unit), text: c.id === 'newEnd' ? day(c.value) : num(c.value || 0) })); }
     if (first || diff.length || S.tab !== 'map') draw(); else { frame(); if (!S.playing) syncMap(); }
-  } catch { if (S.m) { S.lost = true; frame(); } else $('#main').replaceChildren(h('p', { class: 'empty' }, t().error)); }
+  } catch { if (S.m) { if (++S.lost >= 10) return signedOut('unreachable'); frame(); } else $('#main').replaceChildren(h('p', { class: 'empty' }, t().error)); }
   finally { $('#refresh').disabled = false; }
 }
 function signedOut(why) {
-  stop(); document.querySelector('dialog')?.close(); Object.assign(S, { raw: null, m: null, user: null, unit: null, lost: false, tab: 'map', why }); mapFile = mapInfo = floor = null; entered = false; $('#toasts').replaceChildren(); draw();
+  stop(); document.querySelector('dialog')?.close(); Object.assign(S, { raw: null, m: null, user: null, unit: null, lost: 0, tab: 'map', why }); ticket.set(null); mapFile = mapInfo = floor = null; entered = false; $('#toasts').replaceChildren(); draw();
 }
 function drawLogin() {
   const s = t().login, old = $('#user')?.value || '', say = (why, text) => { const list = why ? [s[why] || s.fault] : []; if (why === 'fault' && text) list.push(text); if (why === 'refused' && S.tries > 1) list.push(s.careful); msg.replaceChildren(...list.map((x) => h('span', {}, x))); msg.hidden = !list.length; };
@@ -199,18 +203,18 @@ function drawLogin() {
   const eye = h('button', { type: 'button', class: 'quiet', 'aria-pressed': 'false', onclick: () => { const on = pass.type === 'password'; pass.type = on ? 'text' : 'password'; eye.textContent = on ? s.hide : s.show; eye.setAttribute('aria-pressed', String(on)); } }, s.show);
   const send = async (e) => {
     e.preventDefault(); if (go.disabled) return; say(); go.disabled = true; go.textContent = s.wait; user.readOnly = pass.readOnly = true; let why = 'unreachable', text = '';
-    try { const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ user: user.value, password: pass.value }) }), b = await r.json(); if (r.ok) { pass.value = ''; Object.assign(S, { user: b.user, tries: 0, why: null }); return await read(); } why = b.why; text = b.text; } catch { /* no answer from the local server */ }
+    try { const r = await ask('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ user: user.value, password: pass.value }) }), b = await r.json(); if (r.ok) { pass.value = ''; Object.assign(S, { user: b.user, tries: 0, why: null }); if (API) { ticket.set(b.ticket); sessionStorage.setItem('user', b.user); } return await read(b.data); } why = b.why; text = b.text; } catch { /* no answer from the local server */ }
     if (why === 'refused') S.tries++; go.disabled = false; go.textContent = s.go; user.readOnly = pass.readOnly = false; pass.value = ''; pass.type = 'password'; eye.textContent = s.show; say(why, text); pass.focus();
   };
-  $('#main').className = 'login-tab'; $('#main').replaceChildren(h('form', { class: 'login', onsubmit: send }, h('h2', {}, s.title), msg, h('label', { for: 'user' }, s.user), user, h('label', { for: 'pass' }, s.password), h('div', { class: 'secret' }, pass, eye), go, h('p', { class: 'small' }, s.note)));
+  $('#main').className = 'login-tab'; $('#main').replaceChildren(h('form', { class: 'login', onsubmit: send }, h('h2', {}, s.title), msg, h('label', { for: 'user' }, s.user), user, h('label', { for: 'pass' }, s.password), h('div', { class: 'secret' }, pass, eye), go, h('p', { class: 'small' }, API ? s.noteCloud : s.note)));
   say(S.why); S.why = null; (old ? pass : user).focus();
 }
 
 $('#lang').onclick = () => { S.lang = S.lang === 'ar' ? 'en' : 'ar'; localStorage.setItem('lang', S.lang); stop(); draw(); };
-$('#refresh').onclick = read;
+$('#refresh').onclick = () => read();
 let wait; addEventListener('resize', () => { clearTimeout(wait); wait = setTimeout(() => S.m && (S.tab === 'map' ? (floor.nav.refit(), syncMap()) : S.tab === 'billing' ? drawBilling() : 0), 150); });
-$('#out').onclick = async () => { await fetch('/api/logout', { method: 'POST' }).catch(() => {}); signedOut(null); };
-const who = await fetch('/api/session', { cache: 'no-store' }).then((r) => r.status === 404 ? { mode: 'sample' } : r.json()).catch(() => ({ mode: LOCAL ? 'live' : 'sample' }));       // a web host without the server shows invented data
+$('#out').onclick = async () => { if (!API) await ask('/api/logout', { method: 'POST' }).catch(() => {}); signedOut(null); };
+const who = API ? { mode: 'live', user: ticket.get() ? sessionStorage.getItem('user') : null } : await fetch('/api/session', { cache: 'no-store' }).then((r) => r.status === 404 ? { mode: 'sample' } : r.json()).catch(() => ({ mode: LOCAL ? 'live' : 'sample' }));       // a web host without the server shows invented data
 S.server = who.mode; S.user = who.user;
 if (S.server === 'live' && !S.user) draw(); else { frame(); await read(); }
-setInterval(() => { if (S.m && S.server === 'live' && !document.hidden && !document.querySelector('dialog')) read(); }, 30000);
+setInterval(() => { if (S.m && S.server === 'live' && !document.hidden && !document.querySelector('dialog')) read(); }, 15000);
