@@ -57,14 +57,16 @@ export function build(data, cur) {
   const billed = (i) => { const v = bills.get(i.invoice), x = on1.get(i.invoice); return !v || !x ? null : (v.currency || base) === base ? x.foreign ? known((v.amount - x.base) / x.foreign, v.date) : null : known(v.fxRate, v.fxDate || v.date); };
   data = { ...data, items: data.items.map((i) => ({ ...i, ...money(i, curOf(i), i.due, billed(i), fixedOf.get(i.lease)) })), invoices: data.invoices.map((v) => ({ ...v, ...money(v, v.currency || base, v.date) })) };
   const units = data.units.filter((u) => u.leasable && u.active).sort((a, b) => a.code.localeCompare(b.code, 'en', { numeric: true }));
-  const leases = data.leases.map((l) => ({ ...l, units: l.units || (l.unit ? [l.unit] : []), fixedRate: validFx(l.fixedRate) })).filter((l) => !DEAD.has(l.status) && l.units.length && l.start && l.end).map((l) => {
+  const normLease = (l) => ({ ...l, units: l.units || (l.unit ? [l.unit] : []), fixedRate: validFx(l.fixedRate) });
+  const drafts = data.leases.map(normLease).filter((l) => l.status === 'DRAFT' && l.units.length);
+  const leases = data.leases.map(normLease).filter((l) => !DEAD.has(l.status) && l.units.length && l.start && l.end).map((l) => {
     const items = data.items.filter((i) => i.lease === l.number).sort((a, b) => a.due.localeCompare(b.due) || a.payment.localeCompare(b.payment));
     const size = sum(data.units.filter((u) => l.units.includes(u.code)), (u) => u.size);
     const yearly = (k) => sum(items.filter((i) => kind(i) === k), (i) => i.amount) / months(l) * 12;
     const rent = yearly('rent'), service = yearly('service'), own = (k) => sum(items.filter((i) => kind(i) === k), (i) => i.own.amount) / months(l) * 12;
     return { ...l, unit: l.units[0], currency: l.currency || items[0]?.own.currency || base, items, size, rent, service, own: { rent: own('rent'), service: own('service') }, value: rent + service, perMeter: size ? rent / 12 / size : 0 };
   });
-  return { ...data, allUnits: data.units, units, leases, cur: on, baseCur: base, rates };
+  return { ...data, allUnits: data.units, units, leases, drafts, cur: on, baseCur: base, rates };
 }
 
 // what one unit looks like on a day: leased | ending | expired | upcoming | vacant

@@ -1,7 +1,7 @@
-import { API } from './config.js?v=0de35860';
-import { T } from './strings.js?v=0de35860';
-import * as M from './model.js?v=0de35860';
-import { FloorMap, panZoom, floorBox, cleanSvg, autoLink, SHAPES, ICONS } from './map.js?v=0de35860';
+import { API } from './config.js?v=e75a3cca';
+import { T } from './strings.js?v=e75a3cca';
+import * as M from './model.js?v=e75a3cca';
+import { FloorMap, panZoom, floorBox, cleanSvg, autoLink, SHAPES, ICONS } from './map.js?v=e75a3cca';
 
 const $ = (s, r = document) => r.querySelector(s);
 const h = (tag, props = {}, ...kids) => { const e = document.createElement(tag); for (const [k, v] of Object.entries(props)) { if (v == null || v === false) continue; if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (k === 'class') e.className = v; else if (k in e && k !== 'list' && typeof v !== 'string') e[k] = v; else e.setAttribute(k, v); } e.append(...kids.flat().filter((x) => x != null && x !== false)); return e; };
@@ -26,16 +26,20 @@ const FILL = {
 const RAMP = ['#9dc8f7', '#6aabf1', '#338ced', '#2370cd', '#1757ac', '#0e3d7e'];
 const rateStep = (v, lo, hi) => hi === lo ? 3 : Math.min(5, Math.floor((v - lo) / (hi - lo) * 6));
 
+const brandOf = (L) => { const nm = L?.name?.trim(); return nm && nm !== L.number ? nm : (L?.customer || L?.number || ''); };
+const mapBrand = (L, code) => { const b = brandOf(L), s = M.short(code); return b.replace(new RegExp(`[\\s\\-_]+${s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`), '').trim() || b; };
+const draftOf = (code) => S.m?.drafts?.find((l) => l.units.includes(code)) || null;
+
 function unitView(code) {
   const u = S.m.units.find((x) => x.code === code); if (!u) return null;
-  const on = M.unitOn(S.m, code, S.day), L = on.lease, st = t();
+  const on = M.unitOn(S.m, code, S.day), L = on.lease, dr = !L ? draftOf(code) : null, st = t();
   let fill, ink, ic, small;
   if (S.mode === 'billing') { const b = M.billingOn(S.m, code, S.day);[fill, ink] = FILL[b.state]; ic = b.state; small = b.state === 'late' ? compact(b.lateAmount) + ' ' + unit() : b.state === 'clear' ? st.pay.billed : st.bill.none; }
   else if (S.mode === 'rate') {
     const rates = S.m.units.map((x) => M.unitOn(S.m, x.code, S.day).lease?.perMeter).filter(Boolean), has = L?.perMeter, step = has ? rateStep(L.perMeter, Math.min(...rates), Math.max(...rates)) : -1;
     fill = has ? RAMP[step] : FILL.none[0]; ink = has ? (step > 2 ? '#fff' : '#10233a') : FILL.none[1]; ic = on.state; small = has ? cash(L.perMeter) + ' ' + unit() : st.bill.none;
-  } else { [fill, ink] = FILL[on.state]; ic = on.state; small = on.state === 'vacant' ? st.state.vacant : L.customer || L.number; }
-  return { fill, ink, icon: ic, lines: [M.short(code), small, num(u.size, 1) + ' ' + st.m2], label: `${st.unit} ${M.short(code)}, ${st.state[on.state]}${L ? ', ' + (L.customer || L.number) : ''}` };
+  } else { [fill, ink] = FILL[on.state]; ic = on.state; small = on.state === 'vacant' ? (dr ? mapBrand(dr, code) : st.state.vacant) : mapBrand(L, code); }
+  return { fill, ink, icon: ic, lines: [M.short(code), small, dr ? st.draftShort : num(u.size, 1) + ' ' + st.m2], label: `${st.unit} ${M.short(code)}, ${st.state[on.state]}${L ? ', ' + brandOf(L) : dr ? ', ' + brandOf(dr) + ' (' + st.draftShort + ')' : ''}` };
 }
 
 // ---- frame ----
@@ -103,8 +107,8 @@ function spare() {
   box.replaceChildren(h('span', {}, `${s.noPlace}: `, h('b', {}, String(list.length))), h('div', {}, ...list.map((u) => { const v = unitView(u.code), flat = v.fill.startsWith('#'); return h('button', { type: 'button', class: (flat ? '' : 'open') + (S.flash.has(u.code) ? ' flash' : ''), style: flat ? `background:${v.fill};color:${v.ink}` : '', 'aria-pressed': String(S.unit === u.code), 'aria-label': v.label, onclick: () => { S.unit = S.unit === u.code ? null : u.code; hideTip(); syncMap(); }, onpointermove: (e) => hover(u.code, e), onpointerleave: hideTip }, icon(v.icon), ltr(M.short(u.code))); })));
 }
 function hover(code, e, el) {
-  if (!code || code === S.unit) return hideTip(); const s = t(), u = S.m.units.find((x) => x.code === code); if (!u) return; const on = M.unitOn(S.m, code, S.day), b = M.billingOn(S.m, code, S.day), L = on.lease, r = el?.getBoundingClientRect();
-  tip([h('b', {}, s.unit + ' ', ltr(M.short(code))), h('span', {}, s.state[on.state]), L && h('span', {}, L.customer || L.number), L?.fixedRate > 0 && h('span', { class: 'tip-fx' }, s.fxFixedBadge(num(L.fixedRate, 4))), L && h('span', {}, `${s.rent}: ${cash(L.rent)} ${unit()}`), b.late.length > 0 && h('span', {}, `${s.bill.late}: ${cash(b.lateAmount)} ${unit()}`)], e ? e.clientX : r.x + r.width / 2, e ? e.clientY : r.y + 20);
+  if (!code || code === S.unit) return hideTip(); const s = t(), u = S.m.units.find((x) => x.code === code); if (!u) return; const on = M.unitOn(S.m, code, S.day), b = M.billingOn(S.m, code, S.day), L = on.lease, dr = !L ? draftOf(code) : null, r = el?.getBoundingClientRect();
+  tip([h('b', {}, s.unit + ' ', ltr(M.short(code))), h('span', {}, s.state[on.state]), L && h('span', {}, brandOf(L) + (L.customer && L.customer !== brandOf(L) ? ` · ${L.customer}` : '')), dr && h('span', {}, `${s.draftShort}: ${brandOf(dr)}${dr.customer && dr.customer !== brandOf(dr) ? ` · ${dr.customer}` : ''}`), (L?.fixedRate || dr?.fixedRate) > 0 && h('span', { class: 'tip-fx' }, s.fxFixedBadge(num(L?.fixedRate || dr?.fixedRate, 4))), L && h('span', {}, `${s.rent}: ${cash(L.rent)} ${unit()}`), b.late.length > 0 && h('span', {}, `${s.bill.late}: ${cash(b.lateAmount)} ${unit()}`)], e ? e.clientX : r.x + r.width / 2, e ? e.clientY : r.y + 20);
 }
 function tip(kids, x, y) { const e = $('#tip'); e.replaceChildren(...kids.filter(Boolean)); e.hidden = false; const w = e.offsetWidth, hh = e.offsetHeight; e.style.left = Math.max(8, Math.min(innerWidth - w - 8, x + 14)) + 'px'; e.style.top = (y + hh + 24 > innerHeight ? y - hh - 12 : y + 16) + 'px'; }
 function hideTip() { $('#tip').hidden = true; }
@@ -113,14 +117,20 @@ function drawSide() {
   const s = t(), box = $('#side'); if (!S.unit) return box.replaceChildren(h('p', { class: 'empty' }, s.pick));
   const u = S.m.units.find((x) => x.code === S.unit), on = M.unitOn(S.m, S.unit, S.day), L = on.lease, line = (a, b) => h('div', {}, h('dt', {}, a), h('dd', {}, b));
   const head = h('div', { class: 'side-head' }, h('h2', {}, s.unit + ' ', ltr(M.short(S.unit))), h('span', { class: 'chip ' + on.state }, icon(on.state), s.state[on.state]), h('button', { type: 'button', class: 'quiet', onclick: () => { S.unit = null; syncMap(); } }, s.close));
-  if (!L) return box.replaceChildren(head, h('p', {}, s.vacantText(`${rough(u.size * M.avgRate(S.m) * 12)} ${unit()}`)), h('dl', { class: 'facts' }, line(s.area, `${num(u.size, 1)} ${s.m2}`)));
+  if (!L) {
+    const dr = draftOf(S.unit);
+    return box.replaceChildren(head, h('p', {}, s.vacantText(`${rough(u.size * M.avgRate(S.m) * 12)} ${unit()}`)),
+      dr ? h('div', { class: 'draft-box' }, h('b', {}, s.draftNote), h('p', {}, `${brandOf(dr)}${dr.customer && dr.customer !== brandOf(dr) ? ` · ${dr.customer}` : ''}`), h('dl', { class: 'facts' }, line(s.lease, ltr(dr.number)), dr.start && dr.end ? line(s.period, `${day(dr.start)} – ${day(dr.end)}`) : '', dr.currency ? line(s.leaseCur, unit(dr.currency)) : '', dr.fixedRate ? line(s.fxCol, [ltr(num(dr.fixedRate, 4)), ' ' + unit(S.m.baseCur), h('small', {}, s.fxFixedNote)]) : '')) : '',
+      h('dl', { class: 'facts' }, line(s.area, `${num(u.size, 1)} ${s.m2}`)));
+  }
   const when = on.state === 'expired' ? s.daysOver(-on.left) : on.state === 'upcoming' ? s.startsIn(on.left) : s.daysLeft(on.left);
   const fx = M.rateOn(S.m.rates, S.day), ownToo = (v) => L.currency !== S.m.cur && h('small', {}, `${cash(v)} ${unit(L.currency)}`), both = (v, own) => [`${cash(v)} ${unit()}`, ownToo(own)];
   const second = (i) => i.own.currency !== S.m.cur ? [i.own.amount, i.own.currency] : S.m.cur !== S.m.baseCur ? [i.base, S.m.baseCur] : null;          // the same payment in the other currency
   const pays = L.items.map((i) => { const st = M.isBilled(i) ? 'billed' : i.due <= S.day ? 'late' : 'future'; return h('li', { class: st }, h('i', {}, icon(st === 'billed' ? 'clear' : st === 'late' ? 'late' : 'none')), h('div', {}, h('b', {}, day(i.due)), h('span', {}, `${s.kind[M.kind(i)]} · ${s.pay[st]}`)), h('div', { class: 'amt' }, h('b', {}, ltr(i.noFx ? '–' : cash(i.amount))), second(i) && (i.fx || i.noFx) ? h('span', { class: i.fxMismatch ? 'fx-warn' : '' }, `${cash(second(i)[0])} ${unit(second(i)[1])}${i.fx ? ` · ${num(i.fx.rate, 4)}${i.fx.fixed ? ` (${s.fxFixedTag})` : ''}` : ''}${i.fxMismatch ? ` · ${s.fxMismatch}` : ''}`) : '', i.invoice ? h('span', {}, s.invoice + ' ', ltr(i.invoice)) : '')); });
   const fxRow = L.fixedRate ? line(s.fxCol, [ltr(num(L.fixedRate, 4)), ' ' + unit(S.m.baseCur), h('small', {}, s.fxFixedNote)]) : fx ? line(s.fx, [ltr(num(fx.rate, 4)), ' ' + unit(S.m.baseCur), h('small', {}, day(fx.date))]) : '';
-  box.replaceChildren(head, L.fixedRate ? h('p', { class: 'fx-banner' }, s.fxFixedBadge(num(L.fixedRate, 4))) : '', h('p', { class: 'who' }, L.customer || L.number), h('p', { class: 'when' }, when),
-    h('dl', { class: 'facts' }, line(s.lease, ltr(L.number)), line(s.period, `${day(L.start)} – ${day(L.end)}`), line(s.area, `${num(u.size, 1)} ${s.m2}`), L.units.length > 1 ? [line(s.leaseUnits, ltr(M.names(L))), line(s.leaseArea, `${num(L.size, 1)} ${s.m2}`)] : '', S.m.ledger ? line(s.leaseCur, unit(L.currency)) : '', fxRow, line(s.rent, both(L.rent, L.own.rent)), L.service ? line(s.service, both(L.service, L.own.service)) : '', line(s.rate, `${cash(L.perMeter)} ${unit()}`)),
+  const shown = brandOf(L);
+  box.replaceChildren(head, L.fixedRate ? h('p', { class: 'fx-banner' }, s.fxFixedBadge(num(L.fixedRate, 4))) : '', h('p', { class: 'who' }, shown), h('p', { class: 'when' }, when),
+    h('dl', { class: 'facts' }, L.customer && L.customer !== shown ? line(s.tenant, L.customer) : '', line(s.lease, ltr(L.number)), line(s.period, `${day(L.start)} – ${day(L.end)}`), line(s.area, `${num(u.size, 1)} ${s.m2}`), L.units.length > 1 ? [line(s.leaseUnits, ltr(M.names(L))), line(s.leaseArea, `${num(L.size, 1)} ${s.m2}`)] : '', S.m.ledger ? line(s.leaseCur, unit(L.currency)) : '', fxRow, line(s.rent, both(L.rent, L.own.rent)), L.service ? line(s.service, both(L.service, L.own.service)) : '', line(s.rate, `${cash(L.perMeter)} ${unit()}`)),
     h('h3', {}, `${s.schedule} (${unit()})`), h('ul', { class: 'pays' }, ...pays));
 }
 

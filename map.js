@@ -64,11 +64,17 @@ export class FloorMap {
     for (const e of this.svg.querySelectorAll('[id*="text" i] *, [id*="label" i] *, #nopointer *, text')) { if (!e.getBBox || e.children.length) continue; const r = e.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2; if (mine.some((s) => s.isPointInFill(new DOMPoint(x, y).matrixTransform(s.getScreenCTM().inverse())))) e.classList.add('covered'); }
     return rest.length;
   }
-  area() { const s = [...this.svg.querySelectorAll('.unit')]; if (!s.length) return this.nav.full; const b = around(this.svg, s); return { x: b.x - b.width * .05, y: b.y - b.height * .08, w: b.width * 1.1, h: b.height * 1.16 }; }
+  area() { const s = [...this.svg.querySelectorAll('.unit')]; if (!s.length) return this.nav.full; const b = around(this.svg, s); return { x: b.x - b.width * .08, y: b.y - b.height * .22, w: b.width * 1.16, h: b.height * 1.44 }; }
   spot(s, b, w, h) {                           // the place nearest to the middle where the label is fully inside the shape
     const k = s.getScreenCTM().inverse().multiply(this.svg.getScreenCTM()), inside = (x, y) => s.isPointInFill(new DOMPoint(x, y).matrixTransform(k)), at = [];
     for (let i = 1; i < 16; i++) for (let j = 1; j < 16; j++) at.push([b.x + b.w * i / 16, b.y + b.h * j / 16, Math.hypot(b.w * (i - 8), b.h * (j - 8))]);
     return at.sort((p, q) => p[2] - q[2]).find(([x, y]) => [[-1, -1], [1, -1], [-1, 1], [1, 1], [-1, 0], [1, 0], [0, 0]].every(([p, q]) => inside(x + p * w / 2, y + q * h / 2)));
+  }
+  spanAt(s, cx, cy, halfMax) {                 // horizontal clearance inside shape s at (cx, cy)
+    const k = s.getScreenCTM().inverse().multiply(this.svg.getScreenCTM()), inside = (x) => s.isPointInFill(new DOMPoint(x, cy).matrixTransform(k));
+    if (!inside(cx)) return halfMax * 2;
+    let lo = 0, hi = halfMax; for (let n = 0; n < 7; n++) { const mid = (lo + hi) / 2; if (inside(cx - mid) && inside(cx + mid)) lo = mid; else hi = mid; }
+    return lo * 2;
   }
   near(ms) { this.nav.go(this.area(), ms); }
   defs() {
@@ -98,15 +104,30 @@ export class FloorMap {
       const s = this.shape(code); if (!s) continue; const v = view(code); if (v && code === selected) chosen = s; if (!v) { s.style.fill = ''; continue; }
       s.style.fill = v.fill; s.classList.toggle('selected', code === selected); s.setAttribute('aria-label', v.label); s.setAttribute('aria-pressed', String(code === selected));
       if (flash.has(code)) { s.classList.remove('flash'); void s.getBoundingClientRect(); s.classList.add('flash'); }
-      const b = this.box(s), w = b.w / scale, h = b.h / scale; if (w < 26 || h < 18) continue;
-      const size = Math.min(22, w / 2.4, h * .7), mark = h >= 50; let small, tall, at;                       // drop the small lines until the label fits
-      for (let n = w >= 52 && h >= 74 ? (h >= 92 ? 2 : 1) : 0; n >= 0 && !at; n--) { small = v.lines.slice(1, n + 1); tall = (mark ? 22 : 0) + size + n * 17; at = this.spot(s, b, Math.max(size * 1.9, n ? 46 : 0) * scale, tall * scale); }
-      const [cx, cy] = at || [b.x + b.w / 2, b.y + b.h / 2]; let y = -tall / 2;
+      const b = this.box(s), w = b.w / scale, h = b.h / scale; if (w < 22 || h < 16) continue;
+      const chars = Math.max(2, v.lines[0].length), baseSz = Math.min(18, Math.max(9.5, (w - 6) / (chars * .66)), h * .46), subSz = h >= 64 ? 11.5 : 10.5, step = subSz + 3;
+      const maxN = w >= 36 && h >= 42 ? (h >= 82 ? 2 : 1) : 0;
+      let size = baseSz, small = [], mark = false, tall = size, at = null;
+      const tries = [];
+      for (let n = maxN; n >= 0; n--) {
+        if (h >= (n === 2 ? 96 : n === 1 ? 68 : 48)) tries.push([n, true, baseSz]);
+        tries.push([n, false, baseSz]);
+      }
+      tries.push([0, false, Math.max(8.5, baseSz * .78)]);
+      for (const [n, mk, sz] of tries) {
+        const tH = (mk ? 18 : 0) + sz + n * step, reqW = Math.min(w - 4, Math.max(sz * chars * .58, n ? Math.min(w - 6, 42) : 0));
+        const p = this.spot(s, b, reqW * scale, tH * scale);
+        if (p) { at = p; small = v.lines.slice(1, n + 1); mark = mk; size = sz; tall = tH; break; }
+      }
+      if (!at) { at = this.spot(s, b, 2 * scale, 2 * scale) || [b.x + b.w / 2, b.y + b.h / 2]; size = Math.max(8.5, baseSz * .78); tall = size; }
+      const [cx, cy] = at, availW = Math.max(18, Math.min(w - 6, this.spanAt(s, cx, cy, b.w / 2) / scale - 4));
+      let y = -tall / 2;
       const g = el('g', { transform: `translate(${cx} ${cy}) scale(${scale})`, fill: v.ink, stroke: 'none' }), put = (t, y, px, bold) => { const x = el('text', { y, 'text-anchor': 'middle', 'font-size': px, 'font-weight': bold ? 700 : 400 }); x.textContent = t; g.append(x); return x; };
       this.labels.append(g);
-      if (mark) { g.append(el('path', { d: ICONS[v.icon], transform: `translate(-8 ${y})`, fill: 'none', stroke: v.ink, 'stroke-width': 2.4, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })); y += 22; }
-      put(v.lines[0], y += size * .8, size, true); y += size * .2;
-      for (const t of small) { const x = put(t, y += 15, 12.5); y += 2; let s2 = t; while (x.getComputedTextLength() > w - 8 && s2.length > 2) { s2 = s2.slice(0, -1); x.textContent = s2.trimEnd() + '…'; } }
+      if (mark) { g.append(el('path', { d: ICONS[v.icon], transform: `translate(-7 ${y}) scale(.88)`, fill: 'none', stroke: v.ink, 'stroke-width': 2.4, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })); y += 18; }
+      const title = put(v.lines[0], y += size * .82, size, true); y += size * .18;
+      if (title.getComputedTextLength() > availW && size > 8.5) title.setAttribute('font-size', String(Math.max(8.5, size * availW / title.getComputedTextLength())));
+      for (const t of small) { const x = put(t, y += subSz + 2, subSz); y += 1; let s2 = t; while (x.getComputedTextLength() > availW && s2.length > 2) { s2 = s2.slice(0, -1); x.textContent = s2.trimEnd() + '…'; } }
     }
     this.raise(chosen, scale);
   }
