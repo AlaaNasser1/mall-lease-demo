@@ -23,8 +23,24 @@ export function fromRows(rows) {
 }
 
 // ---- small rules ----
-export const kind = (i) => !i.type && !i.purpose ? 'other' : /DEPOSIT/i.test(i.type) ? 'deposit' : /RENT/i.test(i.type) && /RENT/i.test(i.purpose) ? 'rent' : 'service';
+// as: the kind of the held payment that a miscellaneous payment stands for, because Fusion gives a miscellaneous payment no type
+export const kind = (i) => i.as || (!i.type && !i.purpose ? 'other' : /DEPOSIT/i.test(i.type) ? 'deposit' : /RENT/i.test(i.type) && /RENT/i.test(i.purpose) ? 'rent' : 'service');
 export const isBilled = (i) => i.approval === 'APPROVED' && (i.ar === 'INTERFACED' || i.ar === 'INPROCESS' || !!i.invoice);
+// The exact code of Hold on Fusion is not confirmed yet, so HOLD, ON_HOLD, HELD and the like all count. A released hold is not a hold.
+const words = (s) => String(s || '').toUpperCase().split(/[^A-Z]+/);
+export const isHeld = (i) => !isBilled(i) && [i.approval, i.ar].map(words).some((w) => w.some((x) => ['HOLD', 'HELD', 'ONHOLD'].includes(x)) && !w.some((x) => ['RELEASE', 'RELEASED', 'NO', 'NOT'].includes(x)));
+// one payment on a day: billed | replaced (held, and another payment goes out instead) | held | approved (not sent yet) | late | future
+export const payState = (i, day) => isBilled(i) ? 'billed' : i.replaced ? 'replaced' : isHeld(i) ? 'held' : i.approval === 'APPROVED' ? 'approved' : i.due <= day ? 'late' : 'future';
+// several payments in one cell: billed | late | held | future
+export function cellState(items, day) { const open = items.filter((i) => !isBilled(i)); return !open.length ? 'billed' : open.some((i) => !isHeld(i) && i.due <= day) ? 'late' : open.some(isHeld) ? 'held' : 'future'; }
+// draft | final | other (a status this page does not know: show the code of Fusion itself)
+export const stageOf = (l) => l.status === 'DRAFT' ? 'draft' : /^(ACT|ACTIVE|FINAL|FINALIZED)$/.test(l.status) ? 'final' : 'other';
+// days a lease is still a draft after its start date, 0 when it is not late. Counted to the real day of today, because Fusion only tells the status of now.
+export const draftLate = (l, today) => l.status === 'DRAFT' && l.start && l.start < today ? daysBetween(l.start, today) : 0;
+const lateFirst = (today) => (a, b) => draftLate(b, today) - draftLate(a, today) || (a.start || '9999').localeCompare(b.start || '9999') || a.number.localeCompare(b.number);
+export const allDrafts = (m, today) => [...m.drafts, ...m.homeless.filter((l) => l.status === 'DRAFT')].sort(lateFirst(today));
+export const draftsOf = (m, code, today) => m.drafts.filter((l) => l.units.includes(code)).sort(lateFirst(today));
+export const lateDrafts = (m, today) => allDrafts(m, today).filter((l) => draftLate(l, today));
 export const short = (code) => code.split('-').pop();
 export const names = (l) => l.units.map(short).join(' + ');
 // the part of a payment that belongs to one unit of its lease. Fusion ties a payment to one unit (i.unit); a payment without one is divided by area
@@ -38,6 +54,25 @@ const months = (l) => Math.max(1, Math.round((daysBetween(l.start, l.end) + 1) /
 export function rateOn(rates, day) { let r = null; for (const x of rates || []) { if (x.date > day) break; r = x; } return r && { ...r, exact: r.date === day }; }
 export function turn(amount, from, to, rate) { if (!from || from === to) return amount; if (!rate) return 0; return from === 'USD' && to === 'EGP' ? amount * rate : from === 'EGP' && to === 'USD' ? amount / rate : 0; }
 
+// A held dollar payment stays on the lease, and a miscellaneous payment in pounds is sent instead. Fusion keeps no link between the two, so the pair is found here:
+// same lease, same due date, same kind, same unit when both have one, one in dollars and the other in pounds, and one payment replaces one.
+// The pounds divided by the dollars must also be near a rate we know (fixed or Corporate), so an unrelated payment of that day is never taken for a replacement.
+// A miscellaneous payment has no type in the query, so its kind is unknown: then a known rate is a must. Returns Map(held => { by, rate }).
+const NEAR = .25;
+export function pairHeld(items, curOf, ratesFor) {
+  const days = new Map(), pairs = []; for (const i of items) { const k = i.lease + '|' + i.due; days.set(k, [...(days.get(k) || []), i]); }
+  for (const list of days.values()) for (const held of list.filter(isHeld)) for (const by of list) {
+    const two = [curOf(held), curOf(by)], same = kind(held) === kind(by) && kind(by) !== 'other', unknown = kind(by) === 'other';
+    if (isHeld(by) || !two.includes('USD') || !two.includes('EGP') || !(same || unknown) || (held.unit && by.unit && held.unit !== by.unit)) continue;
+    const rate = two[1] === 'EGP' ? by.amount / held.amount : held.amount / by.amount, gaps = ratesFor(held).filter(Boolean).map((r) => Math.abs(rate / r - 1)), gap = gaps.length ? Math.min(...gaps) : null;
+    if (!(rate > 0 && Number.isFinite(rate)) || (gap == null ? !same : gap > NEAR)) continue;
+    pairs.push({ held, by, rate, rank: [same ? 0 : 1, held.unit && held.unit === by.unit ? 0 : 1, gap ?? 1] });
+  }
+  const out = new Map(), used = new Set(); pairs.sort((a, b) => a.rank[0] - b.rank[0] || a.rank[1] - b.rank[1] || a.rank[2] - b.rank[2]);
+  for (const p of pairs) if (!out.has(p.held) && !used.has(p.by)) { out.set(p.held, { by: p.by, rate: p.rate }); used.add(p.by); }
+  return out;
+}
+
 // A lease and an invoice keep the currency they have on Fusion (own). amount is the same money in the currency of the screen (cur), base is in the ledger currency.
 // The rate of a foreign payment: its real invoice first, then the contract fixed rate, then the rate Fusion put on the payment, then the daily Corporate rate. noFx: no rate at all, so there is no amount to show.
 // Money in the ledger currency always uses the daily rate: the rate Fusion keeps on such rows is 1. For the same reason a 1 on a foreign payment means no rate was set.
@@ -47,27 +82,31 @@ export function build(data, cur) {
   const fixedOf = new Map(data.leases.map((l) => [l.number, validFx(l.fixedRate)]));
   const hasAnyFx = rates.length > 0 || [...fixedOf.values()].some(Boolean), on = hasAnyFx && cur ? cur : base;
   const known = (rate, date, fixed = false) => validFx(rate) ? { rate, date, exact: true, fixed } : null;
-  const money = (x, c, day, real, fix = 0) => {
-    const fx = (c !== base && (real || known(fix, '', true) || known(x.fxRate, x.fxDate || day))) || rateOn(rates, day);
-    const fxMismatch = !!(c !== base && real && fix && Math.abs(real.rate - fix) > 0.01);
+  const money = (x, c, day, real, fix = 0, tied = 0) => {          // tied: pounds for a dollar between a replacement and the held payment it stands for
+    const fx = (tied && { rate: tied, date: day, exact: true, fixed: !!fix && Math.abs(tied - fix) <= 0.01 }) || (c !== base && (real || known(fix, '', true) || known(x.fxRate, x.fxDate || day))) || rateOn(rates, day);
+    const fxMismatch = !!(fix && (tied ? Math.abs(tied - fix) > 0.01 : c !== base && real && Math.abs(real.rate - fix) > 0.01));
     return { own: { amount: x.amount, currency: c }, fx, fxMismatch, noFx: c !== on && !fx, base: turn(x.amount, c, base, fx?.rate), amount: turn(x.amount, c, on, fx?.rate) };
   };
   const ownOf = new Map(data.leases.map((l) => [l.number, l.currency])), curOf = (i) => i.currency || ownOf.get(i.lease) || base;
   const bills = new Map(data.invoices.map((v) => [v.number, v])), on1 = new Map();          // what the payments of one invoice add up to, in the ledger currency and in the foreign one
   for (const i of data.items) if (i.invoice) { const x = on1.get(i.invoice) || { base: 0, foreign: 0 }; x[curOf(i) === base ? 'base' : 'foreign'] += i.amount; on1.set(i.invoice, x); }
   const billed = (i) => { const v = bills.get(i.invoice), x = on1.get(i.invoice); return !v || !x ? null : (v.currency || base) === base ? x.foreign ? known((v.amount - x.base) / x.foreign, v.date) : null : known(v.fxRate, v.fxDate || v.date); };
-  data = { ...data, items: data.items.map((i) => ({ ...i, ...money(i, curOf(i), i.due, billed(i), fixedOf.get(i.lease)) })), invoices: data.invoices.map((v) => ({ ...v, ...money(v, v.currency || base, v.date) })) };
+  const pairs = pairHeld(data.items, curOf, (i) => [fixedOf.get(i.lease), rateOn(rates, i.due)?.rate || rates[0]?.rate]), standsFor = new Map([...pairs].map(([held, p]) => [p.by, { held, rate: p.rate }]));
+  const item = (i) => { const s = standsFor.get(i), x = { ...i, ...money(i, curOf(i), i.due, billed(i), fixedOf.get(i.lease), s?.rate) }; if (pairs.has(i)) x.replaced = pairs.get(i).by.payment || true; if (s) Object.assign(x, { as: kind(s.held), unit: i.unit || s.held.unit, insteadOf: s.held.payment || true }); return x; };
+  data = { ...data, items: data.items.map(item), invoices: data.invoices.map((v) => ({ ...v, ...money(v, v.currency || base, v.date) })) };
   const units = data.units.filter((u) => u.leasable && u.active).sort((a, b) => a.code.localeCompare(b.code, 'en', { numeric: true }));
   const normLease = (l) => ({ ...l, units: l.units || (l.unit ? [l.unit] : []), fixedRate: validFx(l.fixedRate) });
   const drafts = data.leases.map(normLease).filter((l) => l.status === 'DRAFT' && l.units.length), homeless = data.leases.map(normLease).filter((l) => !l.units.length && (l.status === 'DRAFT' || !DEAD.has(l.status)));
   const leases = data.leases.map(normLease).filter((l) => !DEAD.has(l.status) && l.units.length && l.start && l.end).map((l) => {
-    const items = data.items.filter((i) => i.lease === l.number).sort((a, b) => a.due.localeCompare(b.due) || a.payment.localeCompare(b.payment));
+    // schedule: every payment Fusion has, for the eye. items: the ones that count, without a held payment that another one replaces, so no sum takes the same money twice
+    const schedule = data.items.filter((i) => i.lease === l.number).sort((a, b) => a.due.localeCompare(b.due) || a.payment.localeCompare(b.payment)), items = schedule.filter((i) => !i.replaced);
+    const currency = l.currency || schedule[0]?.own.currency || base, inLease = (i) => turn(i.own.amount, i.own.currency, currency, i.fx?.rate);          // a pound replacement on a dollar lease counts as its dollars
     const size = sum(data.units.filter((u) => l.units.includes(u.code)), (u) => u.size);
     const yearly = (k) => sum(items.filter((i) => kind(i) === k), (i) => i.amount) / months(l) * 12;
-    const rent = yearly('rent'), service = yearly('service'), own = (k) => sum(items.filter((i) => kind(i) === k), (i) => i.own.amount) / months(l) * 12;
+    const rent = yearly('rent'), service = yearly('service'), own = (k) => sum(items.filter((i) => kind(i) === k), inLease) / months(l) * 12;
     // the same numbers for each unit of the lease: by[code]
-    const by = Object.fromEntries(data.units.filter((u) => l.units.includes(u.code)).map((u) => { const y = (k, v) => sum(items.filter((i) => kind(i) === k), (i) => v(i) * partOf(i, { ...l, size }, u)) / months(l) * 12, r = y('rent', (i) => i.amount), c = y('service', (i) => i.amount); return [u.code, { rent: r, service: c, own: { rent: y('rent', (i) => i.own.amount), service: y('service', (i) => i.own.amount) }, value: r + c, perMeter: u.size ? r / 12 / u.size : 0 }]; }));
-    return { ...l, unit: l.units[0], currency: l.currency || items[0]?.own.currency || base, items, size, by, rent, service, own: { rent: own('rent'), service: own('service') }, value: rent + service, perMeter: size ? rent / 12 / size : 0 };
+    const by = Object.fromEntries(data.units.filter((u) => l.units.includes(u.code)).map((u) => { const y = (k, v) => sum(items.filter((i) => kind(i) === k), (i) => v(i) * partOf(i, { ...l, size }, u)) / months(l) * 12, r = y('rent', (i) => i.amount), c = y('service', (i) => i.amount); return [u.code, { rent: r, service: c, own: { rent: y('rent', inLease), service: y('service', inLease) }, value: r + c, perMeter: u.size ? r / 12 / u.size : 0 }]; }));
+    return { ...l, unit: l.units[0], currency, schedule, items, size, by, rent, service, own: { rent: own('rent'), service: own('service') }, value: rent + service, perMeter: size ? rent / 12 / size : 0 };
   });
   return { ...data, allUnits: data.units, units, leases, drafts, homeless, cur: on, baseCur: base, rates };
 }
@@ -137,10 +176,13 @@ export function checks(m, day, places) {
   const noTax = m.invoices.filter((v) => !v.tax && v.amount), old = m.invoices.filter((v) => v.created && daysBetween(v.date, v.created) > 0);
   const wrongTax = m.invoices.filter((v) => { const on = items.filter((i) => i.invoice === v.number), all = sum(on, (i) => i.amount); return v.tax && all && on.every((i) => TAX[kind(i)]) && Math.abs(v.tax - v.own.amount * sum(on, (i) => i.amount * TAX[kind(i)]) / all) > .5; });
   const wrongFx = m.invoices.filter((v) => items.some((i) => i.invoice === v.number && i.fxMismatch));
+  const waiting = lateDrafts(m, day), held = items.filter(isHeld);          // items has no held payment with a replacement, so these still need one
   const expired = m.units.map((u) => ({ u, ...unitOn(m, u.code, day) })).filter((x) => x.state === 'expired'), lost = places ? m.units.filter((u) => !places[u.code]) : [];
   const hollow = m.allUnits.filter((p) => p.level !== 'UNIT' && !m.allUnits.some((u) => u.level === 'UNIT' && u.code.startsWith(p.code + '-')));
   const pounds = m.leases.filter((l) => m.ledger && l.currency !== 'USD'), noRate = items.filter((i) => i.noFx || (late.includes(i) && i.own.currency !== m.baseCur && !i.fx?.exact)), lastRate = m.rates[m.rates.length - 1]?.date;
   return [
+    { id: 'lateDraft', level: 'high', count: waiting.length, amount: 0, refs: waiting.map((l) => l.number) },
+    { id: 'held', level: 'high', count: held.length, amount: sum(held, (i) => i.amount), refs: [...new Set(held.map((i) => i.lease))] },
     { id: 'pounds', level: 'high', count: pounds.length, amount: sum(pounds, (l) => l.value), refs: pounds.map((l) => l.number) },
     { id: 'noRate', level: 'high', count: noRate.length, amount: sum(noRate, (i) => i.amount), refs: [...new Set(noRate.map((i) => i.lease))] },
     { id: 'oldRate', level: 'high', count: m.ledger && (!lastRate || lastRate < day) ? 1 : 0, amount: 0, refs: lastRate ? [lastRate] : [] },
@@ -167,8 +209,8 @@ export function changes(a, b) {
     const o = was.get(l.number);
     if (!o) { out.push({ id: 'newLease', lease: l.number, unit: l.unit }); continue; }
     if (o.end !== l.end) out.push({ id: 'newEnd', lease: l.number, unit: l.unit, value: l.end });
-    const before = sum(o.items.filter(isBilled), (i) => i.own.amount), after = sum(l.items.filter(isBilled), (i) => i.own.amount);
-    if (after > before) out.push({ id: 'billed', lease: l.number, unit: l.unit, value: after - before, currency: l.currency });
+    const byCur = (x) => x.items.filter(isBilled).reduce((a, i) => a.set(i.own.currency, (a.get(i.own.currency) || 0) + i.own.amount), new Map()), before = byCur(o);          // a dollar lease can be invoiced in pounds
+    for (const [currency, after] of byCur(l)) { const value = after - (before.get(currency) || 0); if (value > 0) out.push({ id: 'billed', lease: l.number, unit: l.unit, value, currency }); }
   }
   const ra = a.rates[a.rates.length - 1], rb = b.rates[b.rates.length - 1]; if (ra && rb && (ra.date !== rb.date || ra.rate !== rb.rate)) out.push({ id: 'rate', unit: '', value: rb.rate, date: rb.date });
   for (const l of a.leases) if (!b.leases.some((x) => x.number === l.number)) out.push({ id: 'gone', lease: l.number, unit: l.unit });

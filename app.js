@@ -1,7 +1,7 @@
-import { API } from './config.js?v=3afb0da0';
-import { T } from './strings.js?v=3afb0da0';
-import * as M from './model.js?v=3afb0da0';
-import { FloorMap, panZoom, floorBox, cleanSvg, autoLink, SHAPES, ICONS } from './map.js?v=3afb0da0';
+import { API } from './config.js?v=4dcce71c';
+import { T } from './strings.js?v=4dcce71c';
+import * as M from './model.js?v=4dcce71c';
+import { FloorMap, panZoom, floorBox, cleanSvg, autoLink, SHAPES, ICONS } from './map.js?v=4dcce71c';
 
 const $ = (s, r = document) => r.querySelector(s);
 const h = (tag, props = {}, ...kids) => { const e = document.createElement(tag); for (const [k, v] of Object.entries(props)) { if (v == null || v === false) continue; if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (k === 'class') e.className = v; else if (k in e && k !== 'list' && typeof v !== 'string') e[k] = v; else e.setAttribute(k, v); } e.append(...kids.flat().filter((x) => x != null && x !== false)); return e; };
@@ -21,14 +21,15 @@ let floor, mapFile, mapInfo, entered = false;
 // ---- colours of the map. ink is the text colour that reads on each fill ----
 const FILL = {
   leased: ['#1d5fae', '#fff'], ending: ['#fbb315', '#1c1a12'], expired: ['#c93233', '#fff'], upcoming: ['#9dc8f7', '#10233a'], vacant: ['url(#vacant-hatch)', '#33404d'],
-  clear: ['#1d5fae', '#fff'], late: ['#f47230', '#20130a'], none: ['url(#vacant-hatch)', '#33404d'],
+  lateDraft: ['#fbdcdc', '#7d1718'], clear: ['#1d5fae', '#fff'], late: ['#f47230', '#20130a'], none: ['url(#vacant-hatch)', '#33404d'],
 };
 const RAMP = ['#9dc8f7', '#6aabf1', '#338ced', '#2370cd', '#1757ac', '#0e3d7e'];
 const rateStep = (v, lo, hi) => hi === lo ? 3 : Math.min(5, Math.floor((v - lo) / (hi - lo) * 6));
 
 const brandOf = (L) => { const nm = L?.name?.trim(); return nm && nm !== L.number ? nm : (L?.customer || L?.number || ''); };
 const mapBrand = (L, code) => { const b = brandOf(L), s = M.short(code); return b.replace(new RegExp(`[\\s\\-_]+${s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`), '').trim() || b; };
-const draftOf = (code) => S.m?.drafts?.find((l) => l.units.includes(code)) || null;
+const draftOf = (code) => (S.m ? M.draftsOf(S.m, code, TODAY)[0] : null) || null, lateOf = (l) => l ? M.draftLate(l, TODAY) : 0;          // the draft with the longest delay comes first
+const stageText = (l) => t().stage[M.stageOf(l)] || l.status;
 const BRAND_LOGOS = [
   [/\brado\b/i, 'logos/rado.jpg'], [/btc\s*exclusive/i, 'logos/btc-exclusive.jpg'], [/\bbtc\b|بي\s*تي\s*سي/i, 'logos/btc.jpg'],
   [/zara/i, 'logos/zara.jpg'], [/parfois/i, 'logos/parfois.jpg'], [/samsonite/i, 'logos/samsonite.jpg'], [/flormar/i, 'logos/flormar.jpg'],
@@ -40,17 +41,18 @@ const BRAND_LOGOS = [
 const logoOf = (L) => { if (!L) return ''; const hay = `${L.name || ''} ${L.customer || ''}`; return BRAND_LOGOS.find(([re]) => re.test(hay))?.[1] || ''; };
 const logoImg = (src, alt = '', cls = 'brand-img') => src ? h('img', { src, alt, class: cls, loading: 'lazy' }) : '';
 
+const draftFor = (code, on) => { const d = draftOf(code); return !on.lease || on.state === 'expired' || lateOf(d) ? d : null; };
 function unitView(code) {
   const u = S.m.units.find((x) => x.code === code); if (!u) return null;
-  const on = M.unitOn(S.m, code, S.day), L = on.lease, dr = !L || on.state === 'expired' ? draftOf(code) : null, st = t();
+  const on = M.unitOn(S.m, code, S.day), L = on.lease, dr = draftFor(code, on), late = lateOf(dr), st = t();
   let fill, ink, ic, small;
-  if (S.mode === 'billing') { const b = M.billingOn(S.m, code, S.day);[fill, ink] = FILL[b.state]; ic = b.state; small = b.state === 'late' ? compact(b.lateAmount) + ' ' + unit() : b.state === 'clear' ? st.pay.billed : st.bill.none; }
+  if (S.mode === 'billing') { const b = M.billingOn(S.m, code, S.day);[fill, ink] = FILL[b.state]; ic = b.state; small = b.state === 'late' ? compact(b.lateAmount) + ' ' + unit() : b.state === 'clear' ? st.payShort : st.bill.none; }
   else if (S.mode === 'rate') {
     const rates = S.m.units.map((x) => M.unitOn(S.m, x.code, S.day).lease?.by[x.code].perMeter).filter(Boolean), has = L?.by[code].perMeter, step = has ? rateStep(has, Math.min(...rates), Math.max(...rates)) : -1;
     fill = has ? RAMP[step] : FILL.none[0]; ink = has ? (step > 2 ? '#fff' : '#10233a') : FILL.none[1]; ic = on.state; small = has ? cash(has) + ' ' + unit() : st.bill.none;
-  } else { [fill, ink] = FILL[on.state]; ic = on.state; small = on.state === 'vacant' ? (dr ? mapBrand(dr, code) : st.state.vacant) : mapBrand(L, code); }
+  } else { [fill, ink] = late && !L ? FILL.lateDraft : FILL[on.state]; ic = late && !L ? 'alarm' : on.state; small = on.state === 'vacant' ? (dr ? mapBrand(dr, code) : st.state.vacant) : mapBrand(L, code); }
   const logo = S.mode === 'status' ? logoOf(L || dr) : '';
-  return { fill, ink, icon: ic, logo, lines: [M.short(code), small, dr ? (L ? st.draftNew : st.draftShort) : num(u.size, 1) + ' ' + st.m2], label: `${st.unit} ${M.short(code)}, ${st.state[on.state]}${L ? ', ' + brandOf(L) : ''}${dr ? ', ' + brandOf(dr) + ' (' + st.draftShort + ')' : ''}` };
+  return { fill, ink, icon: ic, logo, alarm: late > 0, lines: [M.short(code), small, late ? st.alarm.short : dr ? (L ? st.draftNew : st.draftShort) : num(u.size, 1) + ' ' + st.m2], label: `${st.unit} ${M.short(code)}, ${st.state[on.state]}${L ? ', ' + brandOf(L) : ''}${dr ? ', ' + brandOf(dr) + ' (' + (late ? st.alarm.short : st.draftShort) + ')' : ''}` };
 }
 
 // ---- frame ----
@@ -85,6 +87,14 @@ function tiles() {
     k.expired ? tile(s.k.expired, String(k.expired), '', `${compact(k.expiredValue)} ${cur} ${s.perYear}`, 'bad') : tile(s.k.ending, String(k.ending), '', k.ending ? `${compact(k.endingValue)} ${cur} ${s.perYear}` : s.noneEnding, k.ending ? 'warn' : ''));
 }
 
+// the red strip: drafts after their start date, on the map and on the billing tab
+function alarm() {
+  const s = t(), list = M.lateDrafts(S.m, TODAY); if (!list.length) return '';
+  const open = (l) => { S.tab = 'map'; S.unit = l.units.find((c) => S.m.units.some((u) => u.code === c)) || null; stop(); draw(); };
+  return h('section', { class: 'alarm', 'aria-label': s.alarm.title }, h('span', { class: 'bell' }, icon('alarm')), h('div', {}, h('b', {}, `${s.alarm.title}: `, ltr(String(list.length))), h('small', {}, s.alarm.basis(day(TODAY)))),
+    h('div', { class: 'who-late' }, ...list.slice(0, list.length > 2 ? 1 : 2).map((l) => h('button', { type: 'button', onclick: () => open(l) }, h('b', {}, brandOf(l)), h('span', {}, `${s.lease} `, ltr(l.number), l.units.length ? [` · ${s.unit} `, ltr(M.names(l))] : ''), h('span', {}, s.alarm.late(lateOf(l))))), list.length > 2 && h('button', { type: 'button', onclick: () => { S.tab = 'reports'; S.report = 'drafts'; stop(); draw(); } }, s.alarm.all)));
+}
+
 // ---- map tab ----
 function legend() {
   const s = t();
@@ -93,8 +103,9 @@ function legend() {
   const count = (k) => S.m.units.filter((u) => (S.mode === 'status' ? M.unitOn(S.m, u.code, S.day) : M.billingOn(S.m, u.code, S.day)).state === k).length;
   const fixedUnits = S.m.units.filter((u) => M.unitOn(S.m, u.code, S.day).lease?.fixedRate);
   const fixedLeases = [...new Set(fixedUnits.map((u) => M.unitOn(S.m, u.code, S.day).lease.number))];
+  const lateUnits = S.m.units.filter((u) => lateOf(draftOf(u.code))).length;
   const jumpFixed = () => { if (!fixedUnits.length) return; const i = fixedUnits.findIndex((u) => u.code === S.unit); S.unit = fixedUnits[(i + 1) % fixedUnits.length].code; hideTip(); syncMap(); };
-  return h('ul', { class: 'legend' }, ...keys.filter((k) => k !== 'upcoming' || count(k)).map((k) => h('li', {}, h('i', { class: 'sw ' + k, style: FILL[k][0].startsWith('#') ? `background:${FILL[k][0]};color:${FILL[k][1]}` : '' }, icon(k)), names[k], h('b', {}, count(k)))), floor.others > 0 && h('li', {}, h('i', { class: 'sw rest' }), s.others), fixedLeases.length > 0 && h('li', {}, h('button', { type: 'button', class: 'fx-pill', onclick: jumpFixed }, s.fxFixedCount(fixedLeases.length))));
+  return h('ul', { class: 'legend' }, ...keys.filter((k) => k !== 'upcoming' || count(k)).map((k) => h('li', {}, h('i', { class: 'sw ' + k, style: FILL[k][0].startsWith('#') ? `background:${FILL[k][0]};color:${FILL[k][1]}` : '' }, icon(k)), names[k], h('b', {}, count(k)))), lateUnits > 0 && h('li', {}, h('i', { class: 'sw late-draft' }, icon('alarm')), s.alarm.short, h('b', {}, lateUnits)), floor.others > 0 && h('li', {}, h('i', { class: 'sw rest' }), s.others), fixedLeases.length > 0 && h('li', {}, h('button', { type: 'button', class: 'fx-pill', onclick: jumpFixed }, s.fxFixedCount(fixedLeases.length))));
 }
 function slider() {
   const s = t(), list = M.stops(S.m, TODAY); let i = list.indexOf(S.day); if (i < 0) i = list.length - 1;
@@ -115,52 +126,55 @@ function drawMap() {
 }
 function syncMap() {
   if (S.tab !== 'map') return; const keep = document.activeElement?.closest?.('#time') ? document.activeElement.tagName : '';
-  $('#kpi').replaceChildren(tiles()); $('#legend').replaceChildren(legend()); $('#time').replaceChildren(slider()); if (keep) $('#time ' + keep)?.focus();
+  $('#kpi').replaceChildren(alarm(), tiles()); $('#legend').replaceChildren(legend()); $('#time').replaceChildren(slider()); if (keep) $('#time ' + keep)?.focus();
   document.querySelectorAll('[data-mode]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === S.mode)));
   spare(); floor.paint(unitView, S.unit, S.flash); S.flash = new Set(); drawSide();
 }
 // units that Fusion has and the drawing does not: a row of buttons under the map, so none of them goes missing
 function spare() {
   const s = t(), list = S.m.units.filter((u) => !floor.shape(u.code)), box = $('#spare'); box.hidden = !list.length; if (!list.length) return;
-  box.replaceChildren(h('span', {}, `${s.noPlace}: `, h('b', {}, String(list.length))), h('div', {}, ...list.map((u) => { const v = unitView(u.code), flat = v.fill.startsWith('#'); return h('button', { type: 'button', class: (flat ? '' : 'open') + (S.flash.has(u.code) ? ' flash' : ''), style: flat ? `background:${v.fill};color:${v.ink}` : '', 'aria-pressed': String(S.unit === u.code), 'aria-label': v.label, onclick: () => { S.unit = S.unit === u.code ? null : u.code; hideTip(); syncMap(); }, onpointermove: (e) => hover(u.code, e), onpointerleave: hideTip }, icon(v.icon), ltr(M.short(u.code))); })));
+  box.replaceChildren(h('span', {}, `${s.noPlace}: `, h('b', {}, String(list.length))), h('div', {}, ...list.map((u) => { const v = unitView(u.code), flat = v.fill.startsWith('#'); return h('button', { type: 'button', class: (flat ? '' : 'open') + (v.alarm ? ' ring' : '') + (S.flash.has(u.code) ? ' flash' : ''), style: flat ? `background:${v.fill};color:${v.ink}` : '', 'aria-pressed': String(S.unit === u.code), 'aria-label': v.label, onclick: () => { S.unit = S.unit === u.code ? null : u.code; hideTip(); syncMap(); }, onpointermove: (e) => hover(u.code, e), onpointerleave: hideTip }, icon(v.icon), ltr(M.short(u.code))); })));
 }
 function hover(code, e, el) {
-  if (!code || code === S.unit) return hideTip(); const s = t(), u = S.m.units.find((x) => x.code === code); if (!u) return; const on = M.unitOn(S.m, code, S.day), b = M.billingOn(S.m, code, S.day), L = on.lease, dr = !L || on.state === 'expired' ? draftOf(code) : null, r = el?.getBoundingClientRect(), logo = logoOf(L || dr);
-  tip([h('div', { class: 'tip-head' }, logoImg(logo, '', 'tip-logo'), h('div', {}, h('b', {}, s.unit + ' ', ltr(M.short(code))), h('span', {}, s.state[on.state]))), L && h('span', {}, brandOf(L) + (L.customer && L.customer !== brandOf(L) ? ` · ${L.customer}` : '')), dr && h('span', {}, `${s.draftShort}: ${brandOf(dr)}${dr.customer && dr.customer !== brandOf(dr) ? ` · ${dr.customer}` : ''}`), (L?.fixedRate || dr?.fixedRate) > 0 && h('span', { class: 'tip-fx' }, s.fxFixedBadge(num(L?.fixedRate || dr?.fixedRate, 4))), L && h('span', {}, `${s.rent}: ${cash(L.by[code].rent)} ${unit()}`), b.late.length > 0 && h('span', {}, `${s.bill.late}: ${cash(b.lateAmount)} ${unit()}`)], e ? e.clientX : r.x + r.width / 2, e ? e.clientY : r.y + 20);
+  if (!code || code === S.unit) return hideTip(); const s = t(), u = S.m.units.find((x) => x.code === code); if (!u) return; const on = M.unitOn(S.m, code, S.day), b = M.billingOn(S.m, code, S.day), L = on.lease, dr = draftFor(code, on), r = el?.getBoundingClientRect(), logo = logoOf(L || dr);
+  tip([h('div', { class: 'tip-head' }, logoImg(logo, '', 'tip-logo'), h('div', {}, h('b', {}, s.unit + ' ', ltr(M.short(code))), h('span', {}, s.state[on.state]))), lateOf(dr) > 0 && h('span', { class: 'tip-alarm' }, `${s.alarm.short}: ${s.alarm.late(lateOf(dr))}`), L && h('span', {}, brandOf(L) + (L.customer && L.customer !== brandOf(L) ? ` · ${L.customer}` : '')), dr && h('span', {}, `${s.draftShort}: ${brandOf(dr)}${dr.customer && dr.customer !== brandOf(dr) ? ` · ${dr.customer}` : ''}`), (L?.fixedRate || dr?.fixedRate) > 0 && h('span', { class: 'tip-fx' }, s.fxFixedBadge(num(L?.fixedRate || dr?.fixedRate, 4))), L && h('span', {}, `${s.rent}: ${cash(L.by[code].rent)} ${unit()}`), b.late.length > 0 && h('span', {}, `${s.bill.late}: ${cash(b.lateAmount)} ${unit()}`)], e ? e.clientX : r.x + r.width / 2, e ? e.clientY : r.y + 20);
 }
 function tip(kids, x, y) { const e = $('#tip'); e.replaceChildren(...kids.filter(Boolean)); e.hidden = false; const w = e.offsetWidth, hh = e.offsetHeight; e.style.left = Math.max(8, Math.min(innerWidth - w - 8, x + 14)) + 'px'; e.style.top = (y + hh + 24 > innerHeight ? y - hh - 12 : y + 16) + 'px'; }
 function hideTip() { $('#tip').hidden = true; }
 
 function drawSide() {
-  const s = t(), box = $('#side'); if (!S.unit) return box.replaceChildren(h('p', { class: 'empty' }, s.pick));
+  const s = t(), box = $('#side'); if (box.dataset.unit !== (S.unit || '')) { box.dataset.unit = S.unit || ''; box.scrollTop = 0; }          // another unit starts at the top, a refresh keeps the place
+  if (!S.unit) return box.replaceChildren(h('p', { class: 'empty' }, s.pick));
   const u = S.m.units.find((x) => x.code === S.unit), on = M.unitOn(S.m, S.unit, S.day), L = on.lease, line = (a, b) => h('div', {}, h('dt', {}, a), h('dd', {}, b));
   const head = h('div', { class: 'side-head' }, h('h2', {}, s.unit + ' ', ltr(M.short(S.unit))), h('span', { class: 'chip ' + on.state }, icon(on.state), s.state[on.state]), h('button', { type: 'button', class: 'quiet', onclick: () => { S.unit = null; syncMap(); } }, s.close));
-  const dr = !L || on.state === 'expired' ? draftOf(S.unit) : null, draftBox = dr ? h('div', { class: 'draft-box' }, h('div', { class: 'brand-row' }, logoImg(logoOf(dr), brandOf(dr), 'brand-img sm'), h('div', {}, h('b', {}, s.draftNote), h('p', {}, `${brandOf(dr)}${dr.customer && dr.customer !== brandOf(dr) ? ` · ${dr.customer}` : ''}`))), h('dl', { class: 'facts' }, line(s.lease, ltr(dr.number)), dr.start && dr.end ? line(s.period, `${day(dr.start)} – ${day(dr.end)}`) : '', dr.currency ? line(s.leaseCur, unit(dr.currency)) : '', dr.fixedRate ? line(s.fxCol, [ltr(num(dr.fixedRate, 4)), ' ' + unit(S.m.baseCur), h('small', {}, s.fxFixedNote)]) : '')) : '';
+  const box1 = (dr, late = lateOf(dr)) => h('div', { class: 'draft-box' + (late ? ' late-draft' : '') }, late ? h('p', { class: 'why' }, icon('alarm'), h('span', {}, h('b', {}, s.alarm.box), `${s.alarm.late(late)}. ${s.alarm.basis(day(TODAY))}.`)) : '', h('div', { class: 'brand-row' }, logoImg(logoOf(dr), brandOf(dr), 'brand-img sm'), h('div', {}, late ? '' : h('b', {}, s.draftNote), h('p', {}, `${brandOf(dr)}${dr.customer && dr.customer !== brandOf(dr) ? ` · ${dr.customer}` : ''}`))), h('dl', { class: 'facts' }, line(s.lease, ltr(dr.number)), line(s.leaseStage, stageText(dr)), dr.start && dr.end ? line(s.period, `${day(dr.start)} – ${day(dr.end)}`) : '', dr.currency ? line(s.leaseCur, unit(dr.currency)) : '', dr.fixedRate ? line(s.fxCol, [ltr(num(dr.fixedRate, 4)), ' ' + unit(S.m.baseCur), h('small', {}, s.fxFixedNote)]) : ''));
+  const drafts = M.draftsOf(S.m, S.unit, TODAY), lateBoxes = drafts.filter((d) => lateOf(d)).map((d) => box1(d)), draftBoxes = !L || on.state === 'expired' ? drafts.filter((d) => !lateOf(d)).map((d) => box1(d)) : [];
   if (!L) {
-    return box.replaceChildren(head, h('p', {}, s.vacantText(`${rough(u.size * M.avgRate(S.m) * 12)} ${unit()}`)),
-      draftBox,
+    return box.replaceChildren(head, ...lateBoxes, h('p', {}, s.vacantText(`${rough(u.size * M.avgRate(S.m) * 12)} ${unit()}`)),
+      ...draftBoxes,
       h('dl', { class: 'facts' }, line(s.area, `${num(u.size, 1)} ${s.m2}`)));
   }
   const when = on.state === 'expired' ? s.daysOver(-on.left) : on.state === 'upcoming' ? s.startsIn(on.left) : s.daysLeft(on.left);
   const fx = M.rateOn(S.m.rates, S.day), ownToo = (v) => L.currency !== S.m.cur && h('small', {}, `${cash(v)} ${unit(L.currency)}`), both = (v, own) => [`${cash(v)} ${unit()}`, ownToo(own)];
-  const second = (i) => i.own.currency !== S.m.cur ? [i.own.amount, i.own.currency] : S.m.cur !== S.m.baseCur ? [i.base, S.m.baseCur] : null;          // the same payment in the other currency
-  const many = L.units.length > 1, own = L.by[S.unit], mine = L.items.map((i) => [i, M.partOf(i, L, u)]).filter(([, p]) => p);          // on a lease with several units: the payments of this one
-  const pays = mine.map(([i, p]) => { const st = M.isBilled(i) ? 'billed' : i.due <= S.day ? 'late' : 'future'; return h('li', { class: st }, h('i', {}, icon(st === 'billed' ? 'clear' : st === 'late' ? 'late' : 'none')), h('div', {}, h('b', {}, day(i.due)), h('span', {}, `${s.kind[M.kind(i)]} · ${s.pay[st]}`)), h('div', { class: 'amt' }, h('b', {}, ltr(i.noFx ? '–' : cash(i.amount * p))), second(i) && (i.fx || i.noFx) ? h('span', { class: i.fxMismatch ? 'fx-warn' : '' }, `${cash(second(i)[0] * p)} ${unit(second(i)[1])}${i.fx ? ` · ${num(i.fx.rate, 4)}${i.fx.fixed ? ` (${s.fxFixedTag})` : ''}` : ''}${i.fxMismatch ? ` · ${s.fxMismatch}` : ''}`) : '', i.invoice ? h('span', {}, s.invoice + ' ', ltr(i.invoice)) : '')); });
+  const second = (i) => i.replaced && i.own.currency === S.m.cur ? null : i.own.currency !== S.m.cur ? [i.own.amount, i.own.currency] : S.m.cur !== S.m.baseCur ? [i.base, S.m.baseCur] : null;          // the same payment in the other currency
+  const many = L.units.length > 1, own = L.by[S.unit], mine = L.schedule.map((i) => [i, M.partOf(i, L, u)]).filter(([, p]) => p);          // on a lease with several units: the payments of this one
+  const pays = mine.map(([i, p]) => { const st = M.payState(i, S.day); return h('li', { class: st }, h('i', {}, icon(st)), h('div', {}, h('b', {}, day(i.due)), h('span', {}, s.kind[M.kind(i)] + (i.insteadOf ? ` · ${s.insteadOf}` : '')), h('span', { class: 'pay-chip' }, s.pay[st])), h('div', { class: 'amt' }, h('b', {}, ltr(i.noFx ? '–' : cash(i.amount * p))), second(i) && (i.fx || i.noFx) ? h('span', { class: i.fxMismatch ? 'fx-warn' : '' }, `${cash(second(i)[0] * p)} ${unit(second(i)[1])}${i.fx ? ` · ${num(i.fx.rate, 4)}${i.fx.fixed ? ` (${s.fxFixedTag})` : ''}` : ''}${i.fxMismatch ? ` · ${s.fxMismatch}` : ''}`) : i.fxMismatch ? h('span', { class: 'fx-warn' }, `${num(i.fx.rate, 4)} · ${s.fxMismatch}`) : '', i.invoice ? h('span', {}, s.invoice + ' ', ltr(i.invoice)) : '')); });
   const fxRow = L.fixedRate ? line(s.fxCol, [ltr(num(L.fixedRate, 4)), ' ' + unit(S.m.baseCur), h('small', {}, s.fxFixedNote)]) : fx ? line(s.fx, [ltr(num(fx.rate, 4)), ' ' + unit(S.m.baseCur), h('small', {}, day(fx.date))]) : '';
   const shown = brandOf(L), bLogo = logoOf(L);
-  box.replaceChildren(head, L.fixedRate ? h('p', { class: 'fx-banner' }, s.fxFixedBadge(num(L.fixedRate, 4))) : '',
-    h('div', { class: 'brand-row' }, logoImg(bLogo, shown, 'brand-img'), h('div', {}, h('p', { class: 'who' }, shown), h('p', { class: 'when' }, when))), draftBox,
-    h('dl', { class: 'facts' }, L.customer && L.customer !== shown ? line(s.tenant, L.customer) : '', line(s.lease, ltr(L.number)), line(s.period, `${day(L.start)} – ${day(L.end)}`), line(s.area, `${num(u.size, 1)} ${s.m2}`), many ? [line(s.leaseUnits, ltr(M.names(L))), line(s.leaseArea, `${num(L.size, 1)} ${s.m2}`), line(s.leaseRent, both(L.rent, L.own.rent))] : '', S.m.ledger ? line(s.leaseCur, unit(L.currency)) : '', fxRow, line(s.rent, both(own.rent, own.own.rent)), own.service ? line(s.service, both(own.service, own.own.service)) : '', line(s.rate, `${cash(own.perMeter)} ${unit()}`)),
+  box.replaceChildren(head, ...lateBoxes, L.fixedRate ? h('p', { class: 'fx-banner' }, s.fxFixedBadge(num(L.fixedRate, 4))) : '',
+    h('div', { class: 'brand-row' }, logoImg(bLogo, shown, 'brand-img'), h('div', {}, h('p', { class: 'who' }, shown), h('p', { class: 'when' }, when))), ...draftBoxes,
+    h('dl', { class: 'facts' }, L.customer && L.customer !== shown ? line(s.tenant, L.customer) : '', line(s.lease, ltr(L.number)), line(s.leaseStage, stageText(L)), line(s.period, `${day(L.start)} – ${day(L.end)}`), line(s.area, `${num(u.size, 1)} ${s.m2}`), many ? [line(s.leaseUnits, ltr(M.names(L))), line(s.leaseArea, `${num(L.size, 1)} ${s.m2}`), line(s.leaseRent, both(L.rent, L.own.rent))] : '', S.m.ledger ? line(s.leaseCur, unit(L.currency)) : '', fxRow, line(s.rent, both(own.rent, own.own.rent)), own.service ? line(s.service, both(own.service, own.own.service)) : '', line(s.rate, `${cash(own.perMeter)} ${unit()}`)),
     h('h3', {}, `${s.schedule} (${unit()})`), h('ul', { class: 'pays' }, ...pays));
 }
 
 // ---- billing tab ----
 function drawBilling() {
   const s = t(), q = M.byQuarter(S.m), leases = [...S.m.leases].sort((a, b) => a.unit.localeCompare(b.unit, 'en', { numeric: true })), quarters = q.map((x) => x.q);
-  const cell = (l, k) => { const it = l.items.filter((i) => M.quarter(i.due) === k); if (!it.length) return h('td', { class: 'nil' }, '–'); const open = it.filter((i) => !M.isBilled(i)), st = !open.length ? 'billed' : open.some((i) => i.due <= TODAY) ? 'late' : 'future', sum = it.reduce((a, i) => a + i.amount, 0); return h('td', { class: st }, h('span', { class: 'cell' }, icon(st === 'billed' ? 'clear' : st === 'late' ? 'late' : 'none'), ltr(it.some((i) => i.noFx) ? '–' : num(sum)), h('span', { class: 'sr' }, s.pay[st]))); };
-  $('#main').className = 'billing-tab'; $('#main').replaceChildren(h('div', { id: 'kpi' }, (() => { const d = S.day; S.day = TODAY; const x = tiles(); S.day = d; return x; })()),
-    h('section', { class: 'panel' }, h('h2', {}, `${s.quarters} (${unit()})`), h('ul', { class: 'legend' }, h('li', {}, h('i', { class: 'dot b' }), s.billedS), h('li', {}, h('i', { class: 'dot o' }), s.openS)), h('div', { class: 'chart', id: 'chart' })),
-    h('section', { class: 'panel' }, h('h2', {}, `${s.matrix} (${unit()})`), h('ul', { class: 'legend keys' }, ...['billed', 'late', 'future'].map((k) => h('li', { class: k }, h('i', {}, icon(k === 'billed' ? 'clear' : k === 'late' ? 'late' : 'none')), s.pay[k]))), h('div', { class: 'scroll' }, h('table', { class: 'matrix' }, h('thead', {}, h('tr', {}, h('th', {}, s.unit), h('th', {}, s.tenant), ...quarters.map((k) => h('th', { class: 'n' }, ltr(k.slice(5) + ' ' + k.slice(0, 4)))))), h('tbody', {}, ...leases.map((l) => h('tr', {}, h('th', { scope: 'row' }, ltr(M.names(l))), h('td', { class: 'name' }, h('span', { class: 'tbl-brand' }, logoImg(logoOf(l), brandOf(l), 'brand-img xs'), brandOf(l))), ...quarters.map((k) => cell(l, k)))))))));
+  const cell = (l, k) => { const it = l.items.filter((i) => M.quarter(i.due) === k); if (!it.length) return h('td', { class: 'nil' }, '–'); const st = M.cellState(it, TODAY), sum = it.reduce((a, i) => a + i.amount, 0), blind = it.some((i) => i.noFx); return h('td', { class: st }, h('span', { class: 'cell' }, icon(st), ltr(blind ? '–' : num(sum)), !blind && h('small', {}, unit()), h('span', { class: 'sr' }, s.pay[st]))); };
+  const inAll = () => h('span', { class: 'money-note' }, s.allIn[S.m.cur] || unit());
+  $('#main').className = 'billing-tab'; $('#main').replaceChildren(h('div', { id: 'kpi' }, alarm(), (() => { const d = S.day; S.day = TODAY; const x = tiles(); S.day = d; return x; })()),
+    h('section', { class: 'panel' }, h('div', { class: 'money-head' }, h('h2', {}, s.quarters), inAll()), h('ul', { class: 'legend' }, h('li', {}, h('i', { class: 'dot b' }), s.billedS), h('li', {}, h('i', { class: 'dot o' }), s.openS)), h('div', { class: 'chart', id: 'chart' })),
+    h('section', { class: 'panel' }, h('div', { class: 'money-head' }, h('h2', {}, s.matrix), inAll()), h('ul', { class: 'legend keys' }, ...['billed', 'late', 'held', 'future'].filter((k) => k !== 'held' || S.m.leases.some((l) => l.items.some(M.isHeld))).map((k) => h('li', { class: k }, h('i', {}, icon(k)), s.pay[k]))), h('div', { class: 'scroll' }, h('table', { class: 'matrix' }, h('thead', {}, h('tr', {}, h('th', {}, s.unit), h('th', {}, s.tenant), ...quarters.map((k) => h('th', { class: 'n' }, ltr(k.slice(5) + ' ' + k.slice(0, 4)))))), h('tbody', {}, ...leases.map((l) => h('tr', {}, h('th', { scope: 'row' }, ltr(M.names(l))), h('td', { class: 'name' }, h('span', { class: 'tbl-brand' }, logoImg(logoOf(l), brandOf(l), 'brand-img xs'), brandOf(l))), ...quarters.map((k) => cell(l, k)))))))));
   columns($('#chart'), q);
 }
 function columns(host, q) {
@@ -172,8 +186,9 @@ function columns(host, q) {
     const x = L + band * i + (band - bw) / 2, a = y(d.billed), b = y(d.billed + d.open), base = y(0), gap = d.billed && d.open ? 2 : 0;
     if (d.billed) svg.append(e('path', { d: d.open ? `M${x} ${base}V${a}h${bw}V${base}z` : capped(x, a, bw, base - a, Math.min(4, base - a)), class: 'c-b' }));
     if (d.open && a - b - gap > .5) svg.append(e('path', { d: capped(x, b, bw, a - b - gap, Math.min(4, a - b - gap)), class: 'c-o' }));
-    svg.append(e('text', { x: x + bw / 2, y: b - 7, 'text-anchor': 'middle', class: 'cap' }, compact(d.billed + d.open)), e('text', { x: x + bw / 2, y: H - 9, 'text-anchor': 'middle', class: 'tick' }, d.q.slice(5) + ' ' + d.q.slice(2, 4)));
-    const hit = e('rect', { x: L + band * i, y: top, width: band, height: H - B - top, fill: 'transparent', tabindex: 0, 'aria-label': `${d.q}: ${s.billedS} ${num(d.billed)}, ${s.openS} ${num(d.open)}` }), show = (cx, cy) => tip([h('b', {}, ltr(d.q.replace('-', ' '))), h('span', {}, h('i', { class: 'dot b' }), ` ${s.billedS}: ${num(d.billed)}`), h('span', {}, h('i', { class: 'dot o' }), ` ${s.openS}: ${num(d.open)}`)], cx, cy);
+    // leases of many years make thin columns: then one label a year, and the rest on hover
+    if (band >= 46 || d.q.endsWith('Q1')) svg.append(e('text', { x: x + bw / 2, y: b - 7, 'text-anchor': 'middle', class: 'cap' }, compact(d.billed + d.open)), e('text', { x: x + bw / 2, y: H - 9, 'text-anchor': 'middle', class: 'tick' }, d.q.slice(5) + ' ' + d.q.slice(2, 4)));
+    const hit = e('rect', { x: L + band * i, y: top, width: band, height: H - B - top, fill: 'transparent', tabindex: 0, 'aria-label': `${d.q}: ${s.billedS} ${num(d.billed)} ${unit()}, ${s.openS} ${num(d.open)} ${unit()}` }), show = (cx, cy) => tip([h('b', {}, ltr(d.q.replace('-', ' '))), h('span', {}, h('i', { class: 'dot b' }), ` ${s.billedS}: ${num(d.billed)} ${unit()}`), h('span', {}, h('i', { class: 'dot o' }), ` ${s.openS}: ${num(d.open)} ${unit()}`)], cx, cy);
     hit.addEventListener('pointermove', (ev) => show(ev.clientX, ev.clientY)); hit.addEventListener('pointerleave', hideTip); hit.addEventListener('focus', () => { const r = hit.getBoundingClientRect(); show(r.x + r.width / 2, r.y + 20); }); hit.addEventListener('blur', hideTip); svg.append(hit);
   });
   host.replaceChildren(svg);
@@ -182,28 +197,30 @@ function columns(host, q) {
 // ---- reports tab ----
 function reportRows(id) {
   const s = t(), m = S.m, on = m.units.map((u) => ({ u, ...M.unitOn(m, u.code, TODAY) })), N = (key, d = 0) => ({ key, n: true, d }), C = (key) => N(`${key} (${unit()})`), two = (v) => Math.round(v * 100) / 100, into = (i, c) => i.own.currency === c ? i.own.amount : i.fx ? two(M.turn(i.own.amount, i.own.currency, c, i.fx.rate)) : '';
-  if (id === 'roll') return { cols: [s.unit, s.tenant, s.lease, s.status, s.start, s.end, N(s.area, 1), s.leaseCur, s.fxCol, C(s.rent), C(s.service), N(`${s.rate} (${unit()})`, 2)], rows: on.map(({ u, state, lease: l }) => [l?.by[u.code], u, state, l]).map(([own, u, state, l]) => [M.short(u.code), l?.customer || '', l?.number || '', s.state[state], l?.start || '', l?.end || '', u.size, l?.currency || '', l ? (l.fixedRate ? `${s.fxFixedTag} (${num(l.fixedRate, 4)})` : (l.rateType || 'Corporate')) : '', l ? Math.round(own.rent) : '', l ? Math.round(own.service) : '', l ? two(own.perMeter) : '']), total: [6, 9, 10] };
-  if (id === 'late' && (m.rates.length || m.leases.some((l) => l.fixedRate))) return { cols: [s.unit, s.tenant, s.lease, s.type, s.due, N(s.lateDays), N(s.inOwn), s.leaseCur, N(s.fxCol, 4), s.fxDate, N(s.cur.USD, 2), N(s.cur.EGP)], rows: m.leases.flatMap((l) => l.items.filter((i) => i.due <= TODAY && !M.isBilled(i)).map((i) => [M.names(l), l.customer, l.number, s.kind[M.kind(i)], i.due, M.daysBetween(i.due, TODAY), i.own.amount, i.own.currency, i.fx?.rate ?? '', i.fx?.fixed ? s.fxFixedShort : (i.fx?.date ?? ''), into(i, 'USD'), into(i, 'EGP')])).sort((a, b) => b[5] - a[5]), total: [10, 11] };
-  if (id === 'late') return { cols: [s.unit, s.tenant, s.lease, s.type, s.due, N(s.lateDays), N(s.amount)], rows: m.leases.flatMap((l) => l.items.filter((i) => i.due <= TODAY && !M.isBilled(i)).map((i) => [M.names(l), l.customer, l.number, s.kind[M.kind(i)], i.due, M.daysBetween(i.due, TODAY), i.amount])).sort((a, b) => b[5] - a[5]), total: [6] };
+  if (id === 'drafts') return { cols: [s.unit, s.tenant, s.lease, s.leaseStage, s.start, s.end, N(s.lateSince), s.leaseCur, N(s.fxFixed, 4)], rows: M.allDrafts(m, TODAY).map((l) => [M.names(l), l.customer || brandOf(l), l.number, stageText(l), l.start, l.end, lateOf(l) || '', l.currency, l.fixedRate || '']), total: [] };
+  if (id === 'roll') return { cols: [s.unit, s.tenant, s.lease, s.leaseStage, s.status, s.start, s.end, N(s.area, 1), s.leaseCur, s.fxCol, C(s.rent), C(s.service), N(`${s.rate} (${unit()})`, 2)], rows: on.map(({ u, state, lease: l }) => [l?.by[u.code], u, state, l]).map(([own, u, state, l]) => [M.short(u.code), l?.customer || '', l?.number || '', l ? stageText(l) : '', s.state[state], l?.start || '', l?.end || '', u.size, l?.currency || '', l ? (l.fixedRate ? `${s.fxFixedTag} (${num(l.fixedRate, 4)})` : (l.rateType || 'Corporate')) : '', l ? Math.round(own.rent) : '', l ? Math.round(own.service) : '', l ? two(own.perMeter) : '']), total: [7, 10, 11] };
+  if (id === 'late' && (m.rates.length || m.leases.some((l) => l.fixedRate))) return { cols: [s.unit, s.tenant, s.lease, s.type, s.payStatus, s.due, N(s.lateDays), N(s.inOwn), s.payCur, N(s.fxCol, 4), s.fxDate, N(s.cur.USD, 2), N(s.cur.EGP)], rows: m.leases.flatMap((l) => l.items.filter((i) => i.due <= TODAY && !M.isBilled(i)).map((i) => [M.names(l), l.customer, l.number, s.kind[M.kind(i)], s.pay[M.payState(i, TODAY)], i.due, M.daysBetween(i.due, TODAY), i.own.amount, i.own.currency, i.fx?.rate ?? '', i.fx?.fixed ? s.fxFixedShort : (i.fx?.date ?? ''), into(i, 'USD'), into(i, 'EGP')])).sort((a, b) => b[6] - a[6]), total: [11, 12] };
+  if (id === 'late') return { cols: [s.unit, s.tenant, s.lease, s.type, s.payStatus, s.due, N(s.lateDays), N(s.amount)], rows: m.leases.flatMap((l) => l.items.filter((i) => i.due <= TODAY && !M.isBilled(i)).map((i) => [M.names(l), l.customer, l.number, s.kind[M.kind(i)], s.pay[M.payState(i, TODAY)], i.due, M.daysBetween(i.due, TODAY), i.amount])).sort((a, b) => b[6] - a[6]), total: [7] };
   if (id === 'ends') return { cols: [s.unit, s.tenant, s.lease, s.end, N(s.left), N(s.ago), C(s.rent)], rows: on.filter((x) => x.lease).sort((a, b) => a.lease.end.localeCompare(b.lease.end)).map((x) => { const left = M.daysBetween(TODAY, x.lease.end); return [M.short(x.u.code), x.lease.customer, x.lease.number, x.lease.end, left < 0 ? '' : left, left < 0 ? -left : '', Math.round(x.lease.by[x.u.code].rent)]; }), total: [6] };
   if (id === 'empty') return { cols: [s.unit, s.status, N(s.area, 1), C(s.estYear)], rows: on.filter((x) => x.state === 'vacant' || x.state === 'expired').map((x) => [M.short(x.u.code), s.state[x.state], x.u.size, Math.round(x.u.size * M.avgRate(m) * 12)]), total: [2, 3] };
   return { cols: [s.check, s.level, N(s.count), C(s.amount), s.where], rows: M.checks(m, TODAY, mapInfo?.units).filter((c) => c.count).map((c) => [s.checksT[c.id], s.levels[c.level], c.count, c.amount ? Math.round(c.amount) : '', c.refs.join(' ')]), total: [] };
 }
+const redMark = () => { const i = icon('alarm'); i.classList.add('red'); return i; };
 function drawReports() {
   const s = t(), r = reportRows(S.report), name = (c) => c.key || c, tot = r.total.length && r.rows.length ? r.cols.map((c, i) => i === 0 ? s.total : r.total.includes(i) ? r.rows.reduce((a, x) => a + (Number(x[i]) || 0), 0) : '') : null;
   const td = (v, i, row) => {
     if (v === '') return h('td', { class: r.cols[i].n ? 'n' : '' }, '');
     if (r.cols[i].n) return h('td', { class: 'n' }, ltr(num(v, r.cols[i].d)));
-    if (i === 1 && row && ['roll', 'late', 'ends'].includes(S.report)) {
-      const l = S.m.leases.find((x) => x.number === row[2]), lg = logoOf(l);
+    if (i === 1 && row && ['roll', 'late', 'drafts', 'ends'].includes(S.report)) {
+      const l = [...S.m.leases, ...S.m.drafts, ...S.m.homeless].find((x) => x.number === row[2]), lg = logoOf(l);
       if (lg) return h('td', {}, h('span', { class: 'tbl-brand' }, logoImg(lg, v, 'brand-img xs'), v));
     }
     return h('td', {}, /^[\d\- A-Z+_]+$/.test(v) ? ltr(v) : v);
   };
   const save = () => { const url = URL.createObjectURL(new Blob([M.csv(r.cols.map(name), r.rows)], { type: 'text/csv' })), a = h('a', { href: url, download: `mall-${S.report}-${TODAY}.csv` }); a.click(); setTimeout(() => URL.revokeObjectURL(url), 2000); };
-  $('#main').className = 'reports-tab'; $('#main').replaceChildren(h('nav', { class: 'list' }, ...Object.entries(s.r).map(([k, v]) => h('button', { type: 'button', 'aria-current': S.report === k ? 'true' : null, onclick: () => { S.report = k; drawReports(); } }, v, h('b', {}, String(reportRows(k).rows.length))))),
+  $('#main').className = 'reports-tab'; $('#main').replaceChildren(h('nav', { class: 'list' }, ...Object.entries(s.r).map(([k, v]) => h('button', { type: 'button', 'aria-current': S.report === k ? 'true' : null, onclick: () => { S.report = k; drawReports(); } }, v, k === 'drafts' && M.lateDrafts(S.m, TODAY).length ? redMark() : '', h('b', {}, String(reportRows(k).rows.length))))),
     h('section', { class: 'panel' }, h('div', { class: 'panel-head' }, h('h2', {}, s.r[S.report]), h('span', {}, `${s.asOf} ${day(TODAY)}`), r.rows.length > 0 && h('button', { type: 'button', onclick: save }, s.export)),
-      r.rows.length ? h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ...r.cols.map((c) => h('th', { class: c.n ? 'n' : '' }, name(c))))), h('tbody', {}, ...r.rows.map((x) => h('tr', {}, ...x.map((v, i) => td(v, i, x))))), tot && h('tfoot', {}, h('tr', {}, ...tot.map((v, i) => td(v, i)))))) : h('p', { class: 'empty' }, s.noRows)));
+      r.rows.length ? h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ...r.cols.map((c) => h('th', { class: c.n ? 'n' : '' }, name(c))))), h('tbody', {}, ...r.rows.map((x) => h('tr', { class: S.report === 'drafts' && x[6] ? 'bad-row' : null }, ...x.map((v, i) => td(v, i, x))))), tot && h('tfoot', {}, h('tr', {}, ...tot.map((v, i) => td(v, i)))))) : h('p', { class: 'empty' }, s.noRows)));
 }
 
 // ---- map setup: load the real drawing and link each shop to its unit ----

@@ -3,6 +3,7 @@ const NS = 'http://www.w3.org/2000/svg';
 export const ICONS = {                         // 16 x 16 paths, so a state never depends on colour alone
   leased: 'M3 8.5 6.5 12 13 4.5', ending: 'M8 3v6M8 12.2v.3', expired: 'M4 4l8 8M12 4l-8 8', upcoming: 'M4 8h8M9 5l3 3-3 3', vacant: 'M8 4v8M4 8h8',
   clear: 'M3 8.5 6.5 12 13 4.5', late: 'M8 3v6M8 12.2v.3', none: 'M4 8h8',
+  held: 'M6 4v8M10 4v8', replaced: 'M6 4v8M10 4v8', approved: 'M4 8h8M9 5l3 3-3 3', future: 'M4 8h8', billed: 'M3 8.5 6.5 12 13 4.5', alarm: 'M8 2.5v7M8 13v.3',
 };
 const el = (n, a = {}) => { const e = document.createElementNS(NS, n); for (const k in a) e.setAttribute(k, a[k]); return e; };
 
@@ -55,7 +56,7 @@ export class FloorMap {
   constructor(host, { onPick, onHover }) { this.host = host; this.onPick = onPick; this.onHover = onHover; this.links = {}; }
   show(svg, links) {
     this.host.replaceChildren(document.importNode(svg, true)); this.svg = this.host.firstElementChild; this.links = { ...links };
-    this.svg.classList.add('floor'); this.svg.setAttribute('role', 'group'); this.defs(); this.bind(); this.others = this.quiet(); this.picked = el('g', { class: 'picked' }); this.labels = el('g', { class: 'labels' }); this.svg.append(this.picked, this.labels);
+    this.svg.classList.add('floor'); this.svg.setAttribute('role', 'group'); this.defs(); this.bind(); this.others = this.quiet(); this.alarms = el('g', { class: 'alarms' }); this.picked = el('g', { class: 'picked' }); this.labels = el('g', { class: 'labels' }); this.svg.append(this.alarms, this.picked, this.labels);
     this.nav = panZoom(this.svg, (done) => { this.labels.style.display = done ? '' : 'none'; if (done && this.last) this.paint(...this.last); }, floorBox(this.svg));
   }
   quiet() {                                    // the rest of the floor turns grey, and names printed inside a linked shop are hidden
@@ -91,19 +92,23 @@ export class FloorMap {
     }
   }
   box(s) { return boxIn(this.svg, s); }
-  raise(s, scale) {                            // the chosen unit is drawn again above its neighbours, with a white frame and a soft shadow
-    this.picked.replaceChildren(); if (!s) return; const m = this.svg.getScreenCTM().inverse().multiply(s.getScreenCTM());
+  copy(s, name, width) {                       // the same shape once more, for a frame above the neighbours
+    const m = this.svg.getScreenCTM().inverse().multiply(s.getScreenCTM()), c = s.cloneNode(false); for (const a of [...c.attributes]) if (!['d', 'points', 'x', 'y', 'width', 'height', 'rx', 'ry', 'cx', 'cy', 'r'].includes(a.name)) c.removeAttribute(a.name);
+    c.setAttribute('class', name); c.setAttribute('transform', `matrix(${m.a} ${m.b} ${m.c} ${m.d} ${m.e} ${m.f})`); c.style.strokeWidth = String(width); return c;
+  }
+  raise(s, scale, alarm) {                            // the chosen unit is drawn again above its neighbours, with a white frame and a soft shadow
+    this.picked.replaceChildren(); if (!s) return;
     const b = this.box(s), minDim = Math.min(b.w, b.h) / scale, edgeW = Math.max(3.5, Math.min(7, minDim * .14)), faceW = Math.max(1.5, Math.min(3, edgeW * .42));
-    for (const name of ['edge', 'face']) { const c = s.cloneNode(false); for (const a of [...c.attributes]) if (!['d', 'points', 'x', 'y', 'width', 'height', 'rx', 'ry', 'cx', 'cy', 'r'].includes(a.name)) c.removeAttribute(a.name); c.setAttribute('class', name); c.setAttribute('transform', `matrix(${m.a} ${m.b} ${m.c} ${m.d} ${m.e} ${m.f})`); c.style.strokeWidth = String(name === 'edge' ? edgeW : faceW); if (name === 'face') c.style.fill = s.style.fill; this.picked.append(c); }
+    for (const name of ['edge', 'face']) { const c = this.copy(s, name, name === 'edge' ? edgeW : faceW); if (name === 'edge' && alarm) c.style.stroke = '#d3191c'; if (name === 'face') c.style.fill = s.style.fill; this.picked.append(c); }
     this.picked.style.filter = `drop-shadow(0 ${1.5 * scale}px ${3.5 * scale}px rgba(11, 22, 32, .38))`;
   }
-  // view(code) returns { fill, ink, icon, lines: [strong, small], label }
+  // view(code) returns { fill, ink, icon, lines: [strong, small], label, alarm }. alarm: a red frame that pulses
   paint(view, selected, flash = new Set()) {
-    this.last = [view, selected]; if (!this.labels) return; this.labels.replaceChildren(); const scale = 1 / (this.svg.getScreenCTM()?.a || 1);       // label sizes are in screen pixels
-    let chosen = null;
+    this.last = [view, selected]; if (!this.labels) return; this.labels.replaceChildren(); this.alarms.replaceChildren(); const scale = 1 / (this.svg.getScreenCTM()?.a || 1);       // label sizes are in screen pixels
+    let chosen = null, chosenAlarm = false;
     for (const code of Object.keys(this.links)) {
-      const s = this.shape(code); if (!s) continue; const v = view(code); if (v && code === selected) chosen = s; if (!v) { s.style.fill = ''; continue; }
-      s.style.fill = v.fill; s.classList.toggle('selected', code === selected); s.setAttribute('aria-label', v.label); s.setAttribute('aria-pressed', String(code === selected));
+      const s = this.shape(code); if (!s) continue; const v = view(code); if (v && code === selected) { chosen = s; chosenAlarm = v.alarm; } if (!v) { s.style.fill = ''; continue; }
+      s.style.fill = v.fill; s.classList.toggle('selected', code === selected); s.setAttribute('aria-label', v.label); s.setAttribute('aria-pressed', String(code === selected)); if (v.alarm) this.alarms.append(this.copy(s, 'ring', 4));
       if (flash.has(code)) { s.classList.remove('flash'); void s.getBoundingClientRect(); s.classList.add('flash'); }
       const b = this.box(s), w = b.w / scale, h = b.h / scale; if (w < 22 || h < 16) continue;
       const chars = Math.max(2, v.lines[0].length), baseSz = Math.min(17.5, Math.max(9.5, (w - 6) / (chars * .66)), h * .44), subSz = h >= 64 ? 11.5 : 10.5, step = subSz + 3;
@@ -143,7 +148,7 @@ export class FloorMap {
       }
       for (const t of rest) { const x = put(t, y += subSz + 2, subSz); y += 1; let s2 = t; while (x.getComputedTextLength() > availW && s2.length > 2) { s2 = s2.slice(0, -1); x.textContent = s2.trimEnd() + '…'; } }
     }
-    this.raise(chosen, scale);
+    this.raise(chosen, scale, chosenAlarm);
   }
 }
 
