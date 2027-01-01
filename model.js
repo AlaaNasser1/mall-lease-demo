@@ -1,0 +1,131 @@
+// All the numbers of the dashboard. No screen code here, so it can be tested with: node --test
+export const DAY = 86400000;
+export const toDate = (s) => new Date(s + 'T00:00:00Z');
+export const iso = (d) => d.toISOString().slice(0, 10);
+export const addDays = (s, n) => iso(new Date(toDate(s).getTime() + n * DAY));
+export const daysBetween = (a, b) => Math.round((toDate(b) - toDate(a)) / DAY);
+const sum = (list, f) => list.reduce((t, x) => t + (f(x) || 0), 0);
+
+export const ENDING_DAYS = 90;
+const DEAD = new Set(['CANCEL', 'CANCELLED', 'DRAFT']);
+
+// ---- rows of the Fusion query (K, C1..C12) to objects ----
+export function fromRows(rows) {
+  const n = (v) => (v === '' || v == null ? 0 : Number(v)), s = (v) => v ?? '';
+  const pick = (k) => rows.filter((r) => r.K === k);
+  const units = pick('U').map((r) => ({ code: r.C1, number: s(r.C2), level: s(r.C3).toUpperCase(), size: n(r.C4), leasable: r.C5 === 'Y' && s(r.C3).toUpperCase() === 'UNIT', active: r.C6 !== 'N', text: s(r.C7) }));
+  const leases = pick('L').map((r) => ({ number: r.C1, id: s(r.C2), unit: s(r.C3), status: s(r.C4), start: s(r.C5), end: s(r.C6), customer: s(r.C7), account: s(r.C8), name: s(r.C9) }));
+  const invoices = pick('I').map((r) => ({ number: r.C1, id: s(r.C2), date: s(r.C3), created: s(r.C4), customer: s(r.C5), amount: n(r.C6), tax: n(r.C7), balance: n(r.C8), complete: r.C9 === 'Y', currency: s(r.C10), itemIds: s(r.C11).split(' ').filter(Boolean), lease: s(r.C12) }));
+  const byItem = new Map(invoices.flatMap((v) => v.itemIds.map((i) => [i, v.number])));
+  const items = pick('P').map((r) => ({ lease: r.C1, payment: s(r.C2), purpose: s(r.C3), type: s(r.C4), due: s(r.C5), from: s(r.C6), to: s(r.C7), amount: n(r.C8), approval: s(r.C9), ar: s(r.C10), id: s(r.C11), linked: !!r.C12, invoice: s(r.C12) || byItem.get(s(r.C11)) || '' }));
+  return { units, leases, items, invoices };
+}
+
+// ---- small rules ----
+export const kind = (i) => !i.type && !i.purpose ? 'other' : /DEPOSIT/i.test(i.type) ? 'deposit' : /RENT/i.test(i.type) && /RENT/i.test(i.purpose) ? 'rent' : 'service';
+export const isBilled = (i) => i.approval === 'APPROVED' && (i.ar === 'INTERFACED' || i.ar === 'INPROCESS' || !!i.invoice);
+export const short = (code) => code.split('-').pop();
+export const zoneOf = (code) => code.split('-').slice(0, -1).join('-');
+const months = (l) => Math.max(1, Math.round((daysBetween(l.start, l.end) + 1) / 30.4375));
+
+export function build(data) {
+  const units = data.units.filter((u) => u.leasable && u.active).sort((a, b) => a.code.localeCompare(b.code, 'en', { numeric: true }));
+  const leases = data.leases.filter((l) => !DEAD.has(l.status) && l.unit && l.start && l.end).map((l) => {
+    const items = data.items.filter((i) => i.lease === l.number).sort((a, b) => a.due.localeCompare(b.due) || a.payment.localeCompare(b.payment));
+    const size = data.units.find((u) => u.code === l.unit)?.size || 0;
+    const yearly = (k) => sum(items.filter((i) => kind(i) === k), (i) => i.amount) / months(l) * 12;
+    const rent = yearly('rent'), service = yearly('service');
+    return { ...l, items, size, rent, service, value: rent + service, perMeter: size ? rent / 12 / size : 0 };
+  });
+  return { ...data, allUnits: data.units, units, leases };
+}
+
+// what one unit looks like on a day: leased | ending | expired | upcoming | vacant
+export function unitOn(m, code, day) {
+  const mine = m.leases.filter((l) => l.unit === code).sort((a, b) => a.start.localeCompare(b.start));
+  const now = mine.find((l) => l.start <= day && day <= l.end), next = mine.find((l) => l.start > day), last = mine.filter((l) => l.end < day).pop();
+  if (now) {
+    const left = daysBetween(day, now.end), renewed = mine.some((l) => l !== now && l.start > now.start && l.end > now.end);
+    return { state: left <= ENDING_DAYS && !renewed ? 'ending' : 'leased', lease: now, left };
+  }
+  if (next) return { state: 'upcoming', lease: next, left: daysBetween(day, next.start) };
+  if (last) return { state: 'expired', lease: last, left: daysBetween(day, last.end) };
+  return { state: 'vacant', lease: null, left: 0 };
+}
+
+// billing of one unit on a day: none | clear | late
+export function billingOn(m, code, day) {
+  const u = unitOn(m, code, day); if (!u.lease) return { state: 'none', late: [], lateAmount: 0 };
+  const late = m.leases.filter((l) => l.unit === code).flatMap((l) => l.items).filter((i) => i.due <= day && !isBilled(i));
+  return { state: late.length ? 'late' : 'clear', late, lateAmount: sum(late, (i) => i.amount) };
+}
+
+export function kpis(m, day) {
+  const on = m.units.map((u) => ({ u, ...unitOn(m, u.code, day) })), busy = on.filter((x) => x.state === 'leased' || x.state === 'ending');
+  const area = sum(m.units, (u) => u.size), busyArea = sum(busy, (x) => x.u.size), due = m.leases.flatMap((l) => l.items).filter((i) => i.due <= day);
+  const late = due.filter((i) => !isBilled(i)), empty = on.filter((x) => x.state === 'vacant' || x.state === 'expired');
+  const rate = avgRate(m);
+  return {
+    units: m.units.length, busy: busy.length, area, busyArea, occupancy: area ? busyArea / area : 0,
+    value: sum(busy, (x) => x.lease.value),
+    due: sum(due, (i) => i.amount), billed: sum(due.filter(isBilled), (i) => i.amount), late: sum(late, (i) => i.amount), lateCount: late.length,
+    ending: on.filter((x) => x.state === 'ending').length, endingValue: sum(on.filter((x) => x.state === 'ending'), (x) => x.lease.value),
+    expired: on.filter((x) => x.state === 'expired').length, expiredValue: sum(on.filter((x) => x.state === 'expired'), (x) => x.lease.value),
+    empty: empty.length, emptyArea: sum(empty, (x) => x.u.size), rate, emptyValue: sum(empty, (x) => x.u.size) * rate * 12,
+  };
+}
+// average monthly rent for one square metre, weighted by area, over each unit's latest lease
+export function avgRate(m) {
+  const latest = new Map(); for (const l of [...m.leases].sort((a, b) => a.end.localeCompare(b.end))) if (l.rent && l.size) latest.set(l.unit, l);
+  const list = [...latest.values()], size = sum(list, (l) => l.size); return size ? sum(list, (l) => l.rent) / 12 / size : 0;
+}
+
+export const quarter = (s) => `${s.slice(0, 4)}-Q${Math.ceil(Number(s.slice(5, 7)) / 3)}`;
+export function byQuarter(m) {
+  const out = new Map();
+  for (const i of m.leases.flatMap((l) => l.items)) { const q = quarter(i.due), x = out.get(q) || { q, billed: 0, open: 0 }; x[isBilled(i) ? 'billed' : 'open'] += i.amount; out.set(q, x); }
+  return [...out.values()].sort((a, b) => a.q.localeCompare(b.q));
+}
+
+// the stops of the time slider: the end of every month, and today
+export function stops(m, today) {
+  if (!m.leases.length) return [today];
+  const first = m.leases.map((l) => l.start).sort()[0], lastEnd = m.leases.map((l) => l.end).sort().pop(), last = lastEnd > today ? lastEnd : today, out = new Set([today]);
+  let y = Number(first.slice(0, 4)), mo = Number(first.slice(5, 7));
+  for (let guard = 0; guard < 240; guard++) { const end = iso(new Date(Date.UTC(y, mo, 0))); if (end > last) break; out.add(end); if (++mo > 12) { mo = 1; y++; } }
+  return [...out].sort();
+}
+
+// ---- data checks: what the system can notice by itself ----
+export function checks(m, day) {
+  const items = m.leases.flatMap((l) => l.items.map((i) => ({ ...i, unit: l.unit, customer: l.customer })));
+  const late = items.filter((i) => i.due <= day && !isBilled(i)), loose = items.filter((i) => isBilled(i) && !i.linked);
+  const noTax = m.invoices.filter((v) => !v.tax && v.amount), old = m.invoices.filter((v) => v.created && daysBetween(v.date, v.created) > 0);
+  const expired = m.units.map((u) => ({ code: u.code, ...unitOn(m, u.code, day) })).filter((x) => x.state === 'expired');
+  const hollow = m.allUnits.filter((p) => p.level !== 'UNIT' && !m.allUnits.some((u) => u.level === 'UNIT' && u.code.startsWith(p.code + '-')));
+  return [
+    { id: 'late', level: 'high', count: late.length, amount: sum(late, (i) => i.amount), refs: [...new Set(late.map((i) => i.lease))] },
+    { id: 'expired', level: 'high', count: expired.length, amount: sum(expired, (x) => x.lease.value), refs: expired.map((x) => x.lease.number) },
+    { id: 'noTax', level: 'high', count: noTax.length, amount: sum(noTax, (v) => v.amount), refs: noTax.map((v) => v.number) },
+    { id: 'old', level: 'mid', count: old.length, amount: sum(old, (v) => v.amount), refs: old.map((v) => v.number) },
+    { id: 'loose', level: 'mid', count: loose.length, amount: sum(loose, (i) => i.amount), refs: [...new Set(loose.map((i) => i.lease))] },
+    { id: 'hollow', level: 'low', count: hollow.length, amount: 0, refs: hollow.map((p) => p.code) },
+  ];
+}
+
+// ---- what changed between two reads of Fusion ----
+export function changes(a, b) {
+  if (!a || !b) return [];
+  const out = [], was = new Map(a.leases.map((l) => [l.number, l]));
+  for (const l of b.leases) {
+    const o = was.get(l.number);
+    if (!o) { out.push({ id: 'newLease', lease: l.number, unit: l.unit }); continue; }
+    if (o.end !== l.end) out.push({ id: 'newEnd', lease: l.number, unit: l.unit, value: l.end });
+    const before = sum(o.items.filter(isBilled), (i) => i.amount), after = sum(l.items.filter(isBilled), (i) => i.amount);
+    if (after > before) out.push({ id: 'billed', lease: l.number, unit: l.unit, value: after - before });
+  }
+  for (const l of a.leases) if (!b.leases.some((x) => x.number === l.number)) out.push({ id: 'gone', lease: l.number, unit: l.unit });
+  return out;
+}
+
+export const csv = (head, rows) => '\ufeff' + [head, ...rows].map((r) => r.map((v) => { const t = String(v ?? ''), safe = /^[=+\-@\t\r]/.test(t) && !/^-?\d+(\.\d+)?$/.test(t) ? "'" + t : t; return /[",\n]/.test(safe) ? '"' + safe.replace(/"/g, '""') + '"' : safe; }).join(',')).join('\r\n');

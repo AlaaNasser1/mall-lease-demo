@@ -1,0 +1,216 @@
+import { T } from './strings.js';
+import * as M from './model.js';
+import { FloorMap, panZoom, floorBox, cleanSvg, autoLink, SHAPES, ICONS } from './map.js';
+
+const $ = (s, r = document) => r.querySelector(s);
+const h = (tag, props = {}, ...kids) => { const e = document.createElement(tag); for (const [k, v] of Object.entries(props)) { if (v == null || v === false) continue; if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (k === 'class') e.className = v; else if (k in e && k !== 'list' && typeof v !== 'string') e[k] = v; else e.setAttribute(k, v); } e.append(...kids.flat().filter((x) => x != null && x !== false)); return e; };
+const num = (n, d = 0) => Number(n).toLocaleString('en-US', { maximumFractionDigits: d });
+const compact = (n) => Math.abs(n) >= 1e6 ? num(n / 1e6, 2) + 'M' : Math.abs(n) >= 1e4 ? num(n / 1e3, 1) + 'K' : num(n);
+const pct = (n) => num(n * 100, 0) + '%';
+const LOCAL = ['localhost', '127.0.0.1'].includes(location.hostname);
+const now = new Date(), TODAY = new URLSearchParams(location.search).get('today') || `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+const S = { lang: localStorage.getItem('lang') || 'ar', tab: 'map', mode: 'status', unit: null, day: new URLSearchParams(location.search).get('day') || TODAY, report: 'roll', raw: null, m: null, server: null, user: null, lost: false, tries: 0, playing: null, flash: new Set() };
+const t = () => T[S.lang];
+const day = (s) => s ? M.toDate(s).toLocaleDateString(S.lang === 'ar' ? 'ar-EG-u-nu-latn' : 'en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : '';
+const ltr = (s) => h('bdi', { dir: 'ltr' }, s);
+const icon = (name) => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); s.setAttribute('viewBox', '0 0 16 16'); s.setAttribute('class', 'ico'); s.setAttribute('aria-hidden', 'true'); p.setAttribute('d', ICONS[name]); s.append(p); return s; };
+let floor, mapFile, mapInfo, entered = false;
+
+// ---- colours of the map. ink is the text colour that reads on each fill ----
+const FILL = {
+  leased: ['#1d5fae', '#fff'], ending: ['#fbb315', '#1c1a12'], expired: ['#c93233', '#fff'], upcoming: ['#9dc8f7', '#10233a'], vacant: ['url(#vacant-hatch)', '#33404d'],
+  clear: ['#1d5fae', '#fff'], late: ['#f47230', '#20130a'], none: ['url(#vacant-hatch)', '#33404d'],
+};
+const RAMP = ['#9dc8f7', '#6aabf1', '#338ced', '#2370cd', '#1757ac', '#0e3d7e'];
+const rateStep = (v, lo, hi) => hi === lo ? 3 : Math.min(5, Math.floor((v - lo) / (hi - lo) * 6));
+
+function unitView(code) {
+  const u = S.m.units.find((x) => x.code === code); if (!u) return null;
+  const on = M.unitOn(S.m, code, S.day), L = on.lease, st = t();
+  let fill, ink, ic, small;
+  if (S.mode === 'billing') { const b = M.billingOn(S.m, code, S.day);[fill, ink] = FILL[b.state]; ic = b.state; small = b.state === 'late' ? compact(b.lateAmount) + ' ' + st.egp : b.state === 'clear' ? st.pay.billed : st.bill.none; }
+  else if (S.mode === 'rate') {
+    const rates = S.m.units.map((x) => M.unitOn(S.m, x.code, S.day).lease?.perMeter).filter(Boolean), has = L?.perMeter, step = has ? rateStep(L.perMeter, Math.min(...rates), Math.max(...rates)) : -1;
+    fill = has ? RAMP[step] : FILL.none[0]; ink = has ? (step > 2 ? '#fff' : '#10233a') : FILL.none[1]; ic = on.state; small = has ? num(L.perMeter, 0) + ' ' + st.egp : st.bill.none;
+  } else { [fill, ink] = FILL[on.state]; ic = on.state; small = on.state === 'vacant' ? st.state.vacant : L.customer || L.number; }
+  return { fill, ink, icon: ic, lines: [M.short(code), small, num(u.size, 1) + ' ' + st.m2], label: `${st.unit} ${M.short(code)}, ${st.state[on.state]}${L ? ', ' + (L.customer || L.number) : ''}` };
+}
+
+// ---- frame ----
+function frame() {
+  const s = t(), d = S.raw; document.documentElement.lang = S.lang; document.documentElement.dir = s.dir; document.title = s.title;
+  $('#title').textContent = s.title; $('#place').textContent = s.place;
+  $('#tabs').replaceChildren(...Object.entries(s.tabs).map(([k, v]) => h('button', { type: 'button', 'aria-current': S.tab === k ? 'page' : null, onclick: () => { S.tab = k; stop(); draw(); } }, v)));
+  $('#lang').textContent = s.other; $('#lang').lang = S.lang === 'ar' ? 'en' : 'ar'; $('#refresh').textContent = s.refresh; $('#refresh').hidden = d?.mode === 'sample'; $('#out').textContent = s.login.out; $('#out').hidden = !S.user; document.body.classList.toggle('signed-out', !S.m);
+  const mode = d?.mode || 'sample', at = d?.readAt ? new Date(d.readAt) : null, same = at && at.toDateString() === new Date().toDateString();
+  $('#mode').className = 'mode ' + (S.lost ? 'lost' : mode); $('#mode').replaceChildren(h('b', {}, S.lost ? s.lost : s[mode]), h('span', {}, at ? `${s.readAt} ${same ? '' : day(M.iso(at)) + ' '}` : s.never, at ? ltr(at.toLocaleTimeString('en-GB')) : ''));
+  $('#note').hidden = !S.lost; $('#note').textContent = S.lost ? s.lostNote : '';
+}
+const draw = () => { frame(); hideTip(); if (!S.m) return S.server === 'live' ? drawLogin() : undefined; ({ map: drawMap, billing: drawBilling, reports: drawReports })[S.tab](); };
+
+function tiles() {
+  const s = t(), k = M.kpis(S.m, S.day), tile = (label, value, unit, sub, cls) => h('div', { class: 'tile ' + (cls || '') }, h('dt', {}, label), h('dd', {}, h('strong', {}, ltr(value)), unit && h('span', {}, ' ' + unit), h('small', {}, sub)));
+  return h('dl', { class: 'tiles' },
+    tile(s.k.occupancy, pct(k.occupancy), '', `${k.busy} ${s.of} ${k.units} ${s.units}`),
+    tile(s.k.value, compact(k.value), s.egp, `${num(k.busyArea, 1)} ${s.m2}`),
+    tile(s.k.billed, compact(k.billed), s.egp, k.due ? `${pct(k.billed / k.due)} ${s.ofDue}` : ''),
+    tile(s.k.late, compact(k.late), s.egp, `${k.lateCount} ${s.payments}`, k.late ? 'warn' : ''),
+    k.expired ? tile(s.k.expired, String(k.expired), '', `${compact(k.expiredValue)} ${s.egp} ${s.perYear}`, 'bad') : tile(s.k.ending, String(k.ending), '', k.ending ? `${compact(k.endingValue)} ${s.egp} ${s.perYear}` : s.noneEnding, k.ending ? 'warn' : ''),
+    tile(s.k.empty, compact(k.emptyValue), s.egp, s.estimate));
+}
+
+// ---- map tab ----
+function legend() {
+  const s = t();
+  if (S.mode === 'rate') { const r = S.m.units.map((u) => M.unitOn(S.m, u.code, S.day).lease?.perMeter).filter(Boolean); return h('div', { class: 'legend' }, r.length ? [ltr(num(Math.min(...r))), h('i', { class: 'ramp' }, ...RAMP.map((c) => h('b', { style: 'background:' + c }))), ltr(num(Math.max(...r))), h('span', {}, s.rateLegend)] : ''); }
+  const keys = S.mode === 'status' ? ['leased', 'ending', 'expired', 'upcoming', 'vacant'] : ['clear', 'late', 'none'], names = S.mode === 'status' ? s.state : s.bill;
+  const count = (k) => S.m.units.filter((u) => (S.mode === 'status' ? M.unitOn(S.m, u.code, S.day) : M.billingOn(S.m, u.code, S.day)).state === k).length;
+  return h('ul', { class: 'legend' }, ...keys.filter((k) => k !== 'upcoming' || count(k)).map((k) => h('li', {}, h('i', { class: 'sw ' + k, style: FILL[k][0].startsWith('#') ? `background:${FILL[k][0]};color:${FILL[k][1]}` : '' }, icon(k)), names[k], h('b', {}, count(k)))), floor.others > 0 && h('li', {}, h('i', { class: 'sw rest' }), s.others));
+}
+function slider() {
+  const s = t(), list = M.stops(S.m, TODAY); let i = list.indexOf(S.day); if (i < 0) i = list.length - 1;
+  const input = h('input', { type: 'range', min: '0', max: String(list.length - 1), step: '1', 'aria-label': s.asOf, 'aria-valuetext': day(S.day), oninput: (e) => { stop(); go(list[e.target.value]); } }); input.value = String(i);
+  return h('div', { class: 'time' }, h('button', { type: 'button', id: 'play', onclick: () => S.playing ? (stop(), syncMap()) : play(list) }, S.playing ? s.pause : s.play), input, h('output', {}, h('span', {}, s.asOf + ' '), h('b', {}, day(S.day)), S.day === TODAY ? h('em', {}, s.today) : ''));
+}
+function play(list) { let i = list.indexOf(S.day); if (i < 0 || i === list.length - 1) i = -1; const step = () => { i++; go(list[i]); if (i >= list.length - 1) { stop(); syncMap(); } }; S.playing = setInterval(step, 1100); step(); }
+function stop() { clearInterval(S.playing); S.playing = null; }
+function go(d) { S.day = d; syncMap(); }
+
+function drawMap() {
+  const s = t();
+  $('#main').className = 'map-tab'; $('#main').replaceChildren(h('div', { id: 'kpi' }), h('section', { class: 'plan' },
+    h('div', { class: 'tools' }, h('div', { class: 'seg', role: 'group', 'aria-label': s.colour }, ...Object.entries(s.modes).map(([k, v]) => h('button', { type: 'button', 'data-mode': k, onclick: () => { S.mode = k; syncMap(); } }, v))), h('div', { id: 'legend' })),
+    h('div', { class: 'floor-box' }, h('div', { id: 'floor', class: 'floor-host' }), h('div', { class: 'zoom' }, h('button', { type: 'button', onclick: () => floor.near() }, s.near), h('button', { type: 'button', onclick: () => floor.nav.whole() }, s.whole), h('button', { type: 'button', 'aria-label': s.bigger, title: s.bigger, onclick: () => floor.nav.scale(1 / 1.5, null, null, 300) }, '+'), h('button', { type: 'button', 'aria-label': s.smaller, title: s.smaller, onclick: () => floor.nav.scale(1.5, null, null, 300) }, '−'))), h('div', { id: 'time' }), h('div', { class: 'foot' }, h('span', {}, mapInfo.schematic ? s.schematic : mapInfo.demo ? s.placed : mapInfo.name), LOCAL && h('button', { type: 'button', class: 'quiet', onclick: setup }, s.setup))),
+    h('aside', { id: 'side', class: 'side' }));
+  floor = new FloorMap($('#floor'), { onPick: (c) => { S.unit = S.unit === c ? null : c; syncMap(); }, onHover: hover }); floor.show(mapFile, mapInfo.units); syncMap(); floor.near(entered ? 0 : 1600); entered = true;
+}
+function syncMap() {
+  if (S.tab !== 'map') return; const keep = document.activeElement?.closest?.('#time') ? document.activeElement.tagName : '';
+  $('#kpi').replaceChildren(tiles()); $('#legend').replaceChildren(legend()); $('#time').replaceChildren(slider()); if (keep) $('#time ' + keep)?.focus();
+  document.querySelectorAll('[data-mode]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === S.mode)));
+  floor.paint(unitView, S.unit, S.flash); S.flash = new Set(); drawSide();
+}
+function hover(code, e, el) {
+  if (!code) return hideTip(); const s = t(), u = S.m.units.find((x) => x.code === code); if (!u) return; const on = M.unitOn(S.m, code, S.day), b = M.billingOn(S.m, code, S.day), L = on.lease, r = el?.getBoundingClientRect();
+  tip([h('b', {}, `${s.unit} ${M.short(code)}`), h('span', {}, s.state[on.state]), L && h('span', {}, L.customer || L.number), L && h('span', {}, `${s.rent}: ${num(L.rent)} ${s.egp}`), b.late.length > 0 && h('span', {}, `${s.bill.late}: ${num(b.lateAmount)} ${s.egp}`)], e ? e.clientX : r.x + r.width / 2, e ? e.clientY : r.y + 20);
+}
+function tip(kids, x, y) { const e = $('#tip'); e.replaceChildren(...kids.filter(Boolean)); e.hidden = false; const w = e.offsetWidth, hh = e.offsetHeight; e.style.left = Math.max(8, Math.min(innerWidth - w - 8, x + 14)) + 'px'; e.style.top = (y + hh + 24 > innerHeight ? y - hh - 12 : y + 16) + 'px'; }
+function hideTip() { $('#tip').hidden = true; }
+
+function drawSide() {
+  const s = t(), box = $('#side'); if (!S.unit) return box.replaceChildren(h('p', { class: 'empty' }, s.pick));
+  const u = S.m.units.find((x) => x.code === S.unit), on = M.unitOn(S.m, S.unit, S.day), L = on.lease, line = (a, b) => h('div', {}, h('dt', {}, a), h('dd', {}, b));
+  const head = h('div', { class: 'side-head' }, h('h2', {}, `${s.unit} ${M.short(S.unit)}`), h('span', { class: 'chip ' + on.state }, icon(on.state), s.state[on.state]), h('button', { type: 'button', class: 'quiet', onclick: () => { S.unit = null; syncMap(); } }, s.close));
+  if (!L) return box.replaceChildren(head, h('p', {}, s.vacantText(num(Math.round(u.size * M.avgRate(S.m) * 12 / 1000) * 1000))), h('dl', { class: 'facts' }, line(s.area, `${num(u.size, 1)} ${s.m2}`)));
+  const when = on.state === 'expired' ? s.daysOver(on.left) : on.state === 'upcoming' ? s.startsIn(on.left) : s.daysLeft(on.left);
+  const pays = L.items.map((i) => { const st = M.isBilled(i) ? 'billed' : i.due <= S.day ? 'late' : 'future'; return h('li', { class: st }, h('i', {}, icon(st === 'billed' ? 'clear' : st === 'late' ? 'late' : 'none')), h('div', {}, h('b', {}, day(i.due)), h('span', {}, `${s.kind[M.kind(i)]} · ${s.pay[st]}`)), h('div', { class: 'amt' }, h('b', {}, ltr(num(i.amount))), i.invoice ? h('span', {}, s.invoice + ' ', ltr(i.invoice)) : '')); });
+  box.replaceChildren(head, h('p', { class: 'who' }, L.customer || L.number), h('p', { class: 'when' }, when),
+    h('dl', { class: 'facts' }, line(s.lease, ltr(L.number)), line(s.period, `${day(L.start)} – ${day(L.end)}`), line(s.area, `${num(u.size, 1)} ${s.m2}`), line(s.rent, `${num(L.rent)} ${s.egp}`), L.service ? line(s.service, `${num(L.service)} ${s.egp}`) : '', line(s.rate, `${num(L.perMeter)} ${s.egp}`)),
+    h('h3', {}, s.schedule), h('ul', { class: 'pays' }, ...pays));
+}
+
+// ---- billing tab ----
+function drawBilling() {
+  const s = t(), q = M.byQuarter(S.m), leases = [...S.m.leases].sort((a, b) => a.unit.localeCompare(b.unit, 'en', { numeric: true })), quarters = q.map((x) => x.q);
+  const cell = (l, k) => { const it = l.items.filter((i) => M.quarter(i.due) === k); if (!it.length) return h('td', { class: 'nil' }, '–'); const open = it.filter((i) => !M.isBilled(i)), st = !open.length ? 'billed' : open.some((i) => i.due <= TODAY) ? 'late' : 'future', sum = it.reduce((a, i) => a + i.amount, 0); return h('td', { class: st }, h('span', { class: 'cell' }, icon(st === 'billed' ? 'clear' : st === 'late' ? 'late' : 'none'), ltr(num(sum)), h('span', { class: 'sr' }, s.pay[st]))); };
+  $('#main').className = 'billing-tab'; $('#main').replaceChildren(h('div', { id: 'kpi' }, (() => { const d = S.day; S.day = TODAY; const x = tiles(); S.day = d; return x; })()),
+    h('section', { class: 'panel' }, h('h2', {}, s.quarters), h('ul', { class: 'legend' }, h('li', {}, h('i', { class: 'dot b' }), s.billedS), h('li', {}, h('i', { class: 'dot o' }), s.openS)), h('div', { class: 'chart', id: 'chart' })),
+    h('section', { class: 'panel' }, h('h2', {}, s.matrix), h('ul', { class: 'legend keys' }, ...['billed', 'late', 'future'].map((k) => h('li', { class: k }, h('i', {}, icon(k === 'billed' ? 'clear' : k === 'late' ? 'late' : 'none')), s.pay[k]))), h('div', { class: 'scroll' }, h('table', { class: 'matrix' }, h('thead', {}, h('tr', {}, h('th', {}, s.unit), h('th', {}, s.tenant), ...quarters.map((k) => h('th', { class: 'n' }, ltr(k.slice(5) + ' ' + k.slice(0, 4)))))), h('tbody', {}, ...leases.map((l) => h('tr', {}, h('th', { scope: 'row' }, ltr(M.short(l.unit))), h('td', { class: 'name' }, l.customer || l.number), ...quarters.map((k) => cell(l, k)))))))));
+  columns($('#chart'), q);
+}
+function columns(host, q) {
+  const s = t(), NS = 'http://www.w3.org/2000/svg', W = host.clientWidth, H = host.clientHeight, L = 50, B = 30, top = 22, max = Math.max(...q.map((x) => x.billed + x.open), 1), raw = max / 4, mag = 10 ** Math.floor(Math.log10(raw)), step = [1, 2, 2.5, 5, 10].map((x) => x * mag).find((x) => x >= raw), hi = step * Math.ceil(max / step), y = (v) => top + (H - B - top) * (1 - v / hi), band = (W - L - 8) / q.length, bw = Math.min(24, band * .6);
+  const e = (n, a, txt) => { const x = document.createElementNS(NS, n); for (const k in a) x.setAttribute(k, a[k]); if (txt != null) x.textContent = txt; return x; }, svg = e('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: 'img', 'aria-label': s.quarters });
+  for (let v = 0; v <= hi + 1e-6; v += step) svg.append(e('line', { x1: L, x2: W - 4, y1: y(v), y2: y(v), class: 'grid' }), e('text', { x: L - 8, y: y(v) + 4, 'text-anchor': 'end', class: 'tick' }, hi >= 1e4 ? (v ? num(v / 1e3, 1) + 'K' : '0') : num(v)));
+  const capped = (x, y0, w, hh, r) => `M${x} ${y0 + hh}V${y0 + r}q0 ${-r} ${r} ${-r}h${w - 2 * r}q${r} 0 ${r} ${r}V${y0 + hh}z`;
+  q.forEach((d, i) => {
+    const x = L + band * i + (band - bw) / 2, a = y(d.billed), b = y(d.billed + d.open), base = y(0), gap = d.billed && d.open ? 2 : 0;
+    if (d.billed) svg.append(e('path', { d: d.open ? `M${x} ${base}V${a}h${bw}V${base}z` : capped(x, a, bw, base - a, Math.min(4, base - a)), class: 'c-b' }));
+    if (d.open && a - b - gap > .5) svg.append(e('path', { d: capped(x, b, bw, a - b - gap, Math.min(4, a - b - gap)), class: 'c-o' }));
+    svg.append(e('text', { x: x + bw / 2, y: b - 7, 'text-anchor': 'middle', class: 'cap' }, compact(d.billed + d.open)), e('text', { x: x + bw / 2, y: H - 9, 'text-anchor': 'middle', class: 'tick' }, d.q.slice(5) + ' ' + d.q.slice(2, 4)));
+    const hit = e('rect', { x: L + band * i, y: top, width: band, height: H - B - top, fill: 'transparent', tabindex: 0, 'aria-label': `${d.q}: ${s.billedS} ${num(d.billed)}, ${s.openS} ${num(d.open)}` }), show = (cx, cy) => tip([h('b', {}, ltr(d.q.replace('-', ' '))), h('span', {}, h('i', { class: 'dot b' }), ` ${s.billedS}: ${num(d.billed)}`), h('span', {}, h('i', { class: 'dot o' }), ` ${s.openS}: ${num(d.open)}`)], cx, cy);
+    hit.addEventListener('pointermove', (ev) => show(ev.clientX, ev.clientY)); hit.addEventListener('pointerleave', hideTip); hit.addEventListener('focus', () => { const r = hit.getBoundingClientRect(); show(r.x + r.width / 2, r.y + 20); }); hit.addEventListener('blur', hideTip); svg.append(hit);
+  });
+  host.replaceChildren(svg);
+}
+
+// ---- reports tab ----
+function reportRows(id) {
+  const s = t(), m = S.m, on = m.units.map((u) => ({ u, ...M.unitOn(m, u.code, TODAY) })), N = (key, d = 0) => ({ key, n: true, d });
+  if (id === 'roll') return { cols: [s.unit, s.tenant, s.lease, s.status, s.start, s.end, N(s.area, 1), N(s.rent), N(s.service), N(s.rate)], rows: on.map(({ u, state, lease: l }) => [M.short(u.code), l?.customer || '', l?.number || '', s.state[state], l?.start || '', l?.end || '', u.size, l ? Math.round(l.rent) : '', l ? Math.round(l.service) : '', l ? Math.round(l.perMeter) : '']), total: [6, 7, 8] };
+  if (id === 'late') return { cols: [s.unit, s.tenant, s.lease, s.type, s.due, N(s.lateDays), N(s.amount)], rows: m.leases.flatMap((l) => l.items.filter((i) => i.due <= TODAY && !M.isBilled(i)).map((i) => [M.short(l.unit), l.customer, l.number, s.kind[M.kind(i)], i.due, M.daysBetween(i.due, TODAY), i.amount])).sort((a, b) => b[5] - a[5]), total: [6] };
+  if (id === 'ends') return { cols: [s.unit, s.tenant, s.lease, s.end, N(s.left), N(s.rent)], rows: on.filter((x) => x.lease).map((x) => [M.short(x.u.code), x.lease.customer, x.lease.number, x.lease.end, M.daysBetween(TODAY, x.lease.end), Math.round(x.lease.rent)]).sort((a, b) => a[4] - b[4]), total: [5] };
+  if (id === 'empty') return { cols: [s.unit, s.status, N(s.area, 1), N(s.estYear)], rows: on.filter((x) => x.state === 'vacant' || x.state === 'expired').map((x) => [M.short(x.u.code), s.state[x.state], x.u.size, Math.round(x.u.size * M.avgRate(m) * 12)]), total: [2, 3] };
+  return { cols: [s.check, s.level, N(s.count), N(s.amount), s.where], rows: M.checks(m, TODAY).filter((c) => c.count).map((c) => [s.checksT[c.id], s.levels[c.level], c.count, c.amount ? Math.round(c.amount) : '', c.refs.join(' ')]), total: [] };
+}
+function drawReports() {
+  const s = t(), r = reportRows(S.report), name = (c) => c.key || c, tot = r.total.length && r.rows.length ? r.cols.map((c, i) => i === 0 ? s.total : r.total.includes(i) ? r.rows.reduce((a, x) => a + (Number(x[i]) || 0), 0) : '') : null;
+  const td = (v, i) => h('td', { class: r.cols[i].n ? 'n' : '' }, v === '' ? '' : r.cols[i].n ? ltr(num(v, r.cols[i].d)) : /^[\d\- A-Z]+$/.test(v) ? ltr(v) : v);
+  const save = () => { const url = URL.createObjectURL(new Blob([M.csv(r.cols.map(name), r.rows)], { type: 'text/csv' })), a = h('a', { href: url, download: `mall-${S.report}-${TODAY}.csv` }); a.click(); setTimeout(() => URL.revokeObjectURL(url), 2000); };
+  $('#main').className = 'reports-tab'; $('#main').replaceChildren(h('nav', { class: 'list' }, ...Object.entries(s.r).map(([k, v]) => h('button', { type: 'button', 'aria-current': S.report === k ? 'true' : null, onclick: () => { S.report = k; drawReports(); } }, v, h('b', {}, String(reportRows(k).rows.length))))),
+    h('section', { class: 'panel' }, h('div', { class: 'panel-head' }, h('h2', {}, s.r[S.report]), h('span', {}, `${s.asOf} ${day(TODAY)}`), r.rows.length > 0 && h('button', { type: 'button', onclick: save }, s.export)),
+      r.rows.length ? h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ...r.cols.map((c) => h('th', { class: c.n ? 'n' : '' }, name(c))))), h('tbody', {}, ...r.rows.map((x) => h('tr', {}, ...x.map(td)))), tot && h('tfoot', {}, h('tr', {}, ...tot.map(td))))) : h('p', { class: 'empty' }, s.noRows)));
+}
+
+// ---- map setup: load the real drawing and link each shop to its unit ----
+function setup() {
+  stop(); const s = t(), codes = S.m.units.map((u) => u.code); let svg = mapFile, links = { ...mapInfo.units }, active = null, stage;
+  const msg = h('p', { class: 'msg', role: 'status' }, s.s.hint), name = h('input', { type: 'text', value: mapInfo.name || '', 'aria-label': s.s.name }), demo = h('input', { type: 'checkbox', checked: !!mapInfo.demo }), list = h('ul', { class: 'codes' }), host = h('div', { class: 'floor-host' });
+  const show = () => {
+    host.replaceChildren(document.importNode(svg, true)); stage = host.firstElementChild; stage.classList.add('floor', 'setup');
+    stage.querySelectorAll(SHAPES).forEach((e) => { if (e.closest('defs,clipPath,mask,pattern,symbol')) return; e.addEventListener('click', (ev) => { ev.stopPropagation(); active = e.id; paint(); }); }); panZoom(stage, undefined, floorBox(stage)); paint();
+  };
+  const paint = () => {
+    const back = new Map(Object.entries(links).map(([c, id]) => [id, c]));
+    stage.querySelectorAll(SHAPES).forEach((e) => { e.classList.toggle('linked', back.has(e.id)); e.classList.toggle('active', e.id === active); });
+    list.replaceChildren(...codes.map((c) => h('li', {}, h('button', { type: 'button', 'aria-pressed': String(links[c] === active && !!active), onclick: () => { if (!active) { active = links[c] || null; return paint(); } for (const k in links) if (links[k] === active) delete links[k]; links[c] = active; active = null; paint(); } }, h('b', {}, ltr(M.short(c))), h('span', {}, links[c] ? s.s.linked : s.s.free)), links[c] ? h('button', { type: 'button', class: 'quiet', onclick: () => { delete links[c]; paint(); } }, s.s.drop) : '')));
+  };
+  const load = async (e) => { const f = e.target.files[0]; if (!f) return; const c = cleanSvg(await f.text()); if (!c) { msg.textContent = s.s.bad; return; } svg = c; links = {}; active = null; show(); links = autoLink(stage, codes); msg.textContent = `${s.s.auto(Object.keys(links).length, codes.length)} ${s.s.hint}`; paint(); };
+  const save = async () => {
+    try { const res = await fetch('/api/map', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name.value, demo: demo.checked, mapping: links, svg: new XMLSerializer().serializeToString(svg) }) }); if (!res.ok) throw 0; }
+    catch { msg.textContent = s.s.failed; return; }
+    mapFile = svg; mapInfo = { name: name.value, schematic: false, demo: demo.checked, units: links }; dlg.close(); toast(s.s.saved); draw();
+  };
+  const dlg = h('dialog', { class: 'setup-box', onclose: () => dlg.remove() }, h('div', { class: 'panel-head' }, h('h2', {}, s.s.title), h('label', { class: 'file' }, s.s.file, h('input', { type: 'file', accept: '.svg,image/svg+xml', onchange: load })), h('label', {}, s.s.name + ' ', name), h('label', {}, demo, ' ' + s.s.demo), h('button', { type: 'button', onclick: save }, s.s.save), h('button', { type: 'button', class: 'quiet', onclick: () => dlg.close() }, s.s.cancel)), msg, h('div', { class: 'setup-body' }, host, list));
+  document.body.append(dlg); dlg.showModal(); show();
+}
+
+// ---- data ----
+function toast(text) { const e = h('p', {}, text); $('#toasts').append(e); setTimeout(() => e.remove(), 9000); }
+async function json(url) { const r = await fetch(url, { cache: 'no-store' }); if (!r.ok) throw new Error(r.status); return r.json(); }
+// The numbers come from Fusion only, and only for a person Fusion let in.
+async function read() {
+  $('#refresh').disabled = true;
+  try {
+    let d; if (S.server === 'sample') d = await json('data/sample.json'); else { const r = await fetch('/api/data', { cache: 'no-store' }); if (r.status === 401) return signedOut('ended'); if (!r.ok) throw new Error(r.status); d = await r.json(); }
+    if (!S.m) [mapInfo, mapFile] = await Promise.all([json('maps/mapping.json'), fetch('maps/floor.svg', { cache: 'no-store' }).then((r) => r.text()).then(cleanSvg)]);
+    const m = M.build(d), diff = S.raw && d.mode === 'live' ? M.changes(S.m, m) : [], first = !S.m; S.raw = d; S.m = m; S.lost = false;
+    for (const c of diff) { S.flash.add(c.unit); toast(t().change[c.id]({ ...c, short: M.short(c.unit), text: c.id === 'newEnd' ? day(c.value) : num(c.value || 0) })); }
+    if (first || diff.length || S.tab !== 'map') draw(); else { frame(); if (!S.playing) syncMap(); }
+  } catch { if (S.m) { S.lost = true; frame(); } else $('#main').replaceChildren(h('p', { class: 'empty' }, t().error)); }
+  finally { $('#refresh').disabled = false; }
+}
+function signedOut(why) {
+  stop(); document.querySelector('dialog')?.close(); Object.assign(S, { raw: null, m: null, user: null, unit: null, lost: false, tab: 'map', why }); mapFile = mapInfo = floor = null; entered = false; $('#toasts').replaceChildren(); draw();
+}
+function drawLogin() {
+  const s = t().login, old = $('#user')?.value || '', say = (why, text) => { const list = why ? [s[why] || s.fault] : []; if (why === 'fault' && text) list.push(text); if (why === 'refused' && S.tries > 1) list.push(s.careful); msg.replaceChildren(...list.map((x) => h('span', {}, x))); msg.hidden = !list.length; };
+  const user = h('input', { id: 'user', name: 'username', type: 'text', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', required: true, dir: 'ltr', value: old }), pass = h('input', { id: 'pass', name: 'password', type: 'password', autocomplete: 'current-password', required: true, dir: 'ltr' }), msg = h('p', { class: 'wrong', role: 'alert', hidden: true }), go = h('button', { type: 'submit', class: 'go' }, s.go);
+  const eye = h('button', { type: 'button', class: 'quiet', 'aria-pressed': 'false', onclick: () => { const on = pass.type === 'password'; pass.type = on ? 'text' : 'password'; eye.textContent = on ? s.hide : s.show; eye.setAttribute('aria-pressed', String(on)); } }, s.show);
+  const send = async (e) => {
+    e.preventDefault(); if (go.disabled) return; say(); go.disabled = true; go.textContent = s.wait; user.readOnly = pass.readOnly = true; let why = 'unreachable', text = '';
+    try { const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ user: user.value, password: pass.value }) }), b = await r.json(); if (r.ok) { pass.value = ''; Object.assign(S, { user: b.user, tries: 0, why: null }); return await read(); } why = b.why; text = b.text; } catch { /* no answer from the local server */ }
+    if (why === 'refused') S.tries++; go.disabled = false; go.textContent = s.go; user.readOnly = pass.readOnly = false; pass.value = ''; pass.type = 'password'; eye.textContent = s.show; say(why, text); pass.focus();
+  };
+  $('#main').className = 'login-tab'; $('#main').replaceChildren(h('form', { class: 'login', onsubmit: send }, h('h2', {}, s.title), msg, h('label', { for: 'user' }, s.user), user, h('label', { for: 'pass' }, s.password), h('div', { class: 'secret' }, pass, eye), go, h('p', { class: 'small' }, s.note)));
+  say(S.why); S.why = null; (old ? pass : user).focus();
+}
+
+$('#lang').onclick = () => { S.lang = S.lang === 'ar' ? 'en' : 'ar'; localStorage.setItem('lang', S.lang); stop(); draw(); };
+$('#refresh').onclick = read;
+let wait; addEventListener('resize', () => { clearTimeout(wait); wait = setTimeout(() => S.m && (S.tab === 'map' ? (floor.nav.refit(), syncMap()) : S.tab === 'billing' ? drawBilling() : 0), 150); });
+$('#out').onclick = async () => { await fetch('/api/logout', { method: 'POST' }).catch(() => {}); signedOut(null); };
+const who = await fetch('/api/session', { cache: 'no-store' }).then((r) => r.status === 404 ? { mode: 'sample' } : r.json()).catch(() => ({ mode: LOCAL ? 'live' : 'sample' }));       // a web host without the server shows invented data
+S.server = who.mode; S.user = who.user;
+if (S.server === 'live' && !S.user) draw(); else { frame(); await read(); }
+setInterval(() => { if (S.m && S.server === 'live' && !document.hidden && !document.querySelector('dialog')) read(); }, 30000);
