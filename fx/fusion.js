@@ -42,9 +42,9 @@ export function taxRequest({ line, code }) {
   if (!/^[0-9A-F]{32}$/i.test(String(line ?? ''))) throw wrong('line is missing or wrong'); if (!/^\S(.{0,48}\S)?$/.test(String(code ?? ''))) throw wrong('code is missing or wrong');
   return { method: 'PATCH', path: `${LINES}/${line}`, body: { TaxCode: code } };
 }
-// Import AutoInvoice has 24 arguments when it is started by itself. 3 = the default date, the day of the run: with it a real run on Test invoiced payments of a closed month.
+// Import AutoInvoice has 24 arguments when it is started by itself. 3 = the default date: the lines of Lease Accounting carry no accounting date, so this one becomes the accounting date of the invoice. It is the date of the lines, and when that month is closed Oracle moves it to an open one by itself (the source is set to Adjust).
 // 17 and 18 = from and to transaction date, so the other lines that wait there are left alone. 23 = base due date on transaction date
-export const invoiceRequest = ({ buId, today, date: day }) => job(INVOICER, { 1: number('buId', buId), 2: SOURCE, 3: date('today', today), 17: date('date', day), 18: day, 23: 'Y', 24: '#NULL' });
+export const invoiceRequest = ({ buId, date: day }) => job(INVOICER, { 1: number('buId', buId), 2: SOURCE, 3: date('date', day), 17: day, 18: day, 23: 'Y', 24: '#NULL' });
 
 // the end of a job: ok, warn (finished, but some lines may be refused), bad, or empty while it is still working
 export const ending = (status) => { const s = String(status || '').toUpperCase(); return s === 'SUCCEEDED' ? 'ok' : s === 'WARNING' ? 'warn' : /^(ERROR|FAILED|CANCEL|EXPIRED|VALIDATION_FAILED)/.test(s) ? 'bad' : ''; };

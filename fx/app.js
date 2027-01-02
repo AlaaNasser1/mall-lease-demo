@@ -1,10 +1,10 @@
 // The screen: it shows the preview, takes a rate typed by hand, asks for a clear yes, and shows each step of a run on Fusion. The rules are in rules.js, the steps in run.js, and the server is behind client.js.
-import { T } from './strings.js?v=a1fee6bd';
-import * as R from './rules.js?v=a1fee6bd';
-import * as Run from './run.js?v=a1fee6bd';
-import { csv, zip, CSV_NAME } from './fbdi.js?v=a1fee6bd';
-import { api, leave, signedIn, signIn, signOut, store } from './client.js?v=a1fee6bd';
-import { kind } from './model.js?v=a1fee6bd';
+import { T } from './strings.js?v=50757fe0';
+import * as R from './rules.js?v=50757fe0';
+import * as Run from './run.js?v=50757fe0';
+import { csv, zip, CSV_NAME } from './fbdi.js?v=50757fe0';
+import { api, leave, signedIn, signIn, signOut, store } from './client.js?v=50757fe0';
+import { kind } from './model.js?v=50757fe0';
 
 const $ = (id) => document.getElementById(id), h = (tag, props = {}, ...kids) => { const e = document.createElement(tag); for (const [k, v] of Object.entries(props)) { if (v == null || v === false) continue; if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (k === 'class') e.className = v; else e.setAttribute(k, v === true ? '' : v); } e.append(...kids.flat().filter((x) => x != null && x !== false && x !== '')); return e; };
 const ltr = (s) => h('bdi', { dir: 'ltr' }, String(s)), money = (n) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), rateText = (n) => n.toLocaleString('en-US', { maximumFractionDigits: 6, useGrouping: false });

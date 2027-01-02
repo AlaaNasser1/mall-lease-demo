@@ -1,6 +1,6 @@
 // The rules of the dollar to pound screen: which payment is ready, at which rate, and how many pounds. No screen code and no calls here,
 // so it can be tested with node --test and moved to another front end as it is. It shares the rules of hold and of matching with the dashboard.
-import { isBilled, isHeld, pairHeld, rateOn } from './model.js?v=a1fee6bd';
+import { isBilled, isHeld, pairHeld, rateOn } from './model.js?v=50757fe0';
 
 // ---- rows of the USD_TO_EGP query (K, C1..C28) to objects ----
 export function fromRows(rows) {
