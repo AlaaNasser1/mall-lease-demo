@@ -1,5 +1,5 @@
 // Makes the file that Fusion imports: FlaRevenueMiscPaymentsInt.csv inside a ZIP. No screen code and no calls here.
-import { madeNumber } from './rules.js?v=c3862a57';
+import { madeNumber } from './rules.js?v=a1fee6bd';
 
 // The columns of the file, in the order of Oracle's control file FlaRevenueMiscPaymentsInt.ctl (2024/12/20). The control file fills SCHEDULE_TYPE_CODE, MISC_PAYMENT_TYPE_CODE, ACTION_TYPE_CODE
 // and the columns after ATTRIBUTE_DATE5 by itself, so they are not in the file. The purpose comes before the type.
@@ -17,7 +17,7 @@ export const CSV_NAME = 'FlaRevenueMiscPaymentsInt.csv';
 
 // One ready payment of the preview as one line. Pounds are the currency of the ledger, so there is no conversion rate.
 // The template name is the one of the held dollar payment, letter by letter, and so are the accounts: 1 = Receivables, 2 = Revenue.
-// The tax classification is the one of the dollar payment too. A payment made without it has none, and Receivables then adds no tax to its invoice.
+// The tax classification is the one of the dollar payment too. It stays on the payment in Lease Accounting, but Fusion drops it on the way to AutoInvoice, so the approval writes it on the line there (run.js).
 // The id of that payment is in two columns, but Fusion gives the payment its own number (Manual-...) and leaves ATTRIBUTE_NUMBER1 empty, so nothing may depend on them.
 export const line = (r, bu) => ({
   INTERFACE_MISC_PAYMENT_ID: r.id, BU_NAME: bu, LEASE_NUMBER: r.lease, ASSET_NUMBER: r.asset, PAYMENT_TEMPLATE_NAME: r.template, PAYMENT_PURPOSE_CODE: r.purpose, PAYMENT_TYPE_CODE: r.type,

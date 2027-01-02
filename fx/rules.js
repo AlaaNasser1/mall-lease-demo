@@ -1,6 +1,6 @@
 // The rules of the dollar to pound screen: which payment is ready, at which rate, and how many pounds. No screen code and no calls here,
 // so it can be tested with node --test and moved to another front end as it is. It shares the rules of hold and of matching with the dashboard.
-import { isBilled, isHeld, pairHeld, rateOn } from './model.js?v=c3862a57';
+import { isBilled, isHeld, pairHeld, rateOn } from './model.js?v=a1fee6bd';
 
 // ---- rows of the USD_TO_EGP query (K, C1..C28) to objects ----
 export function fromRows(rows) {
@@ -67,9 +67,12 @@ const notDollars = (data, d) => [...data.made, ...data.other || []].filter(sameD
 //         accounts = no Receivables or no Revenue account on the payment and on its template, and the import refuses such a line
 //         mixed = another payment of this lease on this day is not in dollars, and the hold job would stop it too | stopped = the pound payment itself is on hold
 // A payment that has its pound payment shows the real amount of that one, and has no rate here.
-// taxCode, tax = the tax classification of the line that will be invoiced, and its amount in pounds. untaxed = the pound payment has no classification although the dollar one has: its invoice would have no tax
+// taxCode, tax = the tax classification that the invoice gets, and its amount in pounds: the one of the pound payment, or the one of the dollar payment, because the run writes it on the line before the invoice.
+// A payment that is done tells only its own: nobody can see here what its invoice has.
+// waits = approved, and its line still waits in AutoInvoice, because a run stopped on its way
 // typed: { payment id: rate typed by the accountant }. A 0 means that something wrong is typed there: then there is no rate at all, and not the proposed one
-export function preview(data, typed = {}) {
+// lines: the lines that wait in AutoInvoice, as the server gives them
+export function preview(data, typed = {}, lines = []) {
   const pairs = replacements(data, typed), used = new Set([...pairs.values()].map((p) => p.by)), loose = data.made.filter((m) => !used.has(m) && !/^USD-\d+$/.test(m.number));
   return data.dollars.map((d) => {
     const held = isHeld(d), pair = pairs.get(d.id), maybe = pair ? [] : loose.filter((m) => sameDay(d)(m) && m.type === d.type && m.template === d.template), { proposed, last } = proposedRate(d, data.rates), own = typed[d.id] > 0 && typed[d.id] !== proposed?.rate ? typed[d.id] : 0;
@@ -77,8 +80,8 @@ export function preview(data, typed = {}) {
     const stop = pair && !held ? ['doubled'] : pair ? [] : [!/^ACT/.test(d.leaseStatus) && 'lease', !held && /^(APPROVED|PROCESSED)/.test(d.approval) && 'approved', !(d.amount > 0) && 'amount'].filter(Boolean);
     const miss = pair ? [isHeld(pair.by) && held && 'stopped'].filter(Boolean) : [!d.template && 'template', !(d.arAccount && d.revAccount) && 'accounts', maybe.length && 'twice', !rate && 'rate', !held && !stop.length && notDollars(data, d).length && 'mixed'].filter(Boolean);
     const state = pair && held ? /^(APPROVED|PROCESSED)/.test(pair.by.approval) && !isHeld(pair.by) ? 'done' : 'made' : stop.length || (held && miss.length) ? 'blocked' : held ? 'ready' : 'hold';
-    const egp = pair ? pair.by.amount : rate ? pounds(d.amount, rate) : 0, of = pair ? pair.by : d;
-    return { ...d, held, by: pair?.by || null, sure: !!pair?.sure, maybe: maybe.map((m) => m.number), proposed, last, rate, source: !rate ? '' : own ? 'manual' : proposed.source, far: !!(rate && own && ref && Math.abs(own / ref - 1) > FAR), pounds: egp, taxCode: of.taxCode, taxRate: of.taxRate, tax: of.taxCode && of.taxRate ? taxOn(egp, of.taxRate) : 0, untaxed: !!(data.bu?.taxed && pair && d.taxCode && !of.taxCode), state, issues: [...stop, ...miss] };
+    const egp = pair ? pair.by.amount : rate ? pounds(d.amount, rate) : 0, waits = state === 'done' && lines.some((l) => numberOf(l) === pair.by.number), of = pair && (pair.by.taxCode || (state === 'done' && !waits)) ? pair.by : d;
+    return { ...d, held, by: pair?.by || null, sure: !!pair?.sure, maybe: maybe.map((m) => m.number), proposed, last, rate, source: !rate ? '' : own ? 'manual' : proposed.source, far: !!(rate && own && ref && Math.abs(own / ref - 1) > FAR), pounds: egp, taxCode: of.taxCode, taxRate: of.taxRate, tax: of.taxCode && of.taxRate ? taxOn(egp, of.taxRate) : 0, waits, state, issues: [...stop, ...miss] };
   }).sort((a, b) => a.due.localeCompare(b.due) || a.lease.localeCompare(b.lease, 'en', { numeric: true }) || a.number.localeCompare(b.number, 'en', { numeric: true }));
 }
 // What the screen shows, and the only payments it can send: due from one day to another, both included, and of one lease. An empty from or lease leaves nothing out.
@@ -91,9 +94,18 @@ export function holdPlan(chosen, rows) {
   const out = new Map(); for (const r of chosen.filter((x) => x.state === 'hold')) { const k = r.leaseId + '|' + r.due, x = out.get(k) || { lease: r.lease, leaseId: r.leaseId, due: r.due, ids: [] }; x.ids.push(r.id); out.set(k, x); }
   return [...out.values()].map((x) => ({ ...x, along: rows.filter((r) => r.leaseId === x.leaseId && r.due === x.due && !r.held && !x.ids.includes(r.id)).map((r) => r.number) }));
 }
+// What a run needs to find the line of a pound payment in AutoInvoice, and the tax code that it writes there.
+export const itemOf = (r) => ({ id: r.by.id, number: r.by.number, lease: r.lease, amount: r.by.amount, code: r.taxCode });
+// A line has no id of its payment, but its text ends with the number of the payment: "Invoice for lease number: 800101 Billing Purpose: BASE_RENT ... Billing Number: Manual-3100"
+export const numberOf = (line) => /\S*$/.exec(line.text)[0];
+// The line of a payment, or null: there must be one only, of the same lease, for the same amount in pounds, and with a date.
+export function lineOf(lines, x) { const [l, more] = lines.filter((i) => numberOf(i) === x.number); return l && !more && l.text.split(/\s+/).includes(x.lease) && l.currency === 'EGP' && Math.round(l.amount * 100) === Math.round(x.amount * 100) && /^\d{4}-\d\d-\d\d$/.test(l.date) ? l : null; }
+// Import AutoInvoice takes every line of a day, so a line of something else on that day, or without a day, stops a run: nobody confirmed it here. Returns them as "lease / number".
+export const others = (lines, items, days) => lines.filter((l) => (!l.date || days.includes(l.date)) && !items.some((x) => x.number === numberOf(l))).map((l) => [/number:\s*(\S+)/i.exec(l.text)?.[1], numberOf(l)].filter(Boolean).join(' / ') || l.id);
+
 // The pound payments that wait for approval, one group for each lease and due date, because the approve job takes the whole day.
 // inTheWay = other open payments of that day. The job would approve them too, and a dollar one would become an invoice, so such a group cannot be sent.
 export function approvals(data, rows) {
-  const out = new Map(); for (const r of rows.filter((x) => x.state === 'made' && !x.issues.length)) { const k = r.leaseId + '|' + r.by.due, x = out.get(k) || { key: k, lease: r.lease, leaseId: r.leaseId, leaseName: r.leaseName || r.customer, due: r.by.due, made: [], dollars: [] }; x.made.push(r.by); x.dollars.push(r.id); out.set(k, x); }
+  const out = new Map(); for (const r of rows.filter((x) => x.state === 'made' && !x.issues.length)) { const k = r.leaseId + '|' + r.by.due, x = out.get(k) || { key: k, lease: r.lease, leaseId: r.leaseId, leaseName: r.leaseName || r.customer, due: r.by.due, made: [], dollars: [], items: [] }; x.made.push(r.by); x.dollars.push(r.id); x.items.push(itemOf(r)); out.set(k, x); }
   return [...out.values()].map((x) => ({ ...x, pounds: total(x.made, (m) => m.amount), inTheWay: [...data.dollars, ...data.made, ...data.other || []].filter(sameDay(x)).filter(open).filter((i) => !x.made.includes(i)).map((i) => i.number) }));
 }

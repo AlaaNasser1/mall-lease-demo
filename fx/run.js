@@ -1,13 +1,14 @@
-// The two actions of the screen on Fusion, step by step. No screen code and no address here: the caller gives `api`, so it works the same in another front end and in the tests.
+// The actions of the screen on Fusion, step by step. No screen code and no address here: the caller gives `api`, so it works the same in another front end and in the tests.
 //   api.read()            the live rows of the query, as fromRows returns them
-//   api.send(step, body)  hold, upload, load, import or approve: returns { id }
+//   api.lines()           the lines that wait in AutoInvoice, as linesIn returns them
+//   api.send(step, body)  hold, upload, load, import, approve, tax or invoice: returns { id }
 //   api.status(id)        returns { status } of a request
 //   tell(key, { state, id, status })   state: run, ok, bad
 // A step that writes is never sent again by itself. When something is not as expected the run stops with { why }, and nothing after it is sent.
-import { preview, canSend, holdPlan, approvals } from './rules.js?v=c3862a57';
-import { csv, zip, CSV_NAME } from './fbdi.js?v=c3862a57';
-import { ending } from './fusion.js?v=c3862a57';
-import { isHeld } from './model.js?v=c3862a57';
+import { preview, canSend, holdPlan, approvals, itemOf, lineOf, numberOf, others } from './rules.js?v=a1fee6bd';
+import { csv, zip, CSV_NAME } from './fbdi.js?v=a1fee6bd';
+import { ending } from './fusion.js?v=a1fee6bd';
+import { isHeld } from './model.js?v=a1fee6bd';
 
 const EVERY = 3000, LIMIT = 400, wait = (ms) => new Promise((r) => setTimeout(r, ms));          // a job is followed for 20 minutes
 const stop = (why, more = {}) => Object.assign(new Error(why), { why, ...more });
@@ -29,16 +30,24 @@ async function follow({ api, tell, pause }, key, id, strict) {
   }
   tell(key, { state: 'bad', id }); throw stop('slow', { key, id });
 }
-// Reads the live rows until they show what the job did, three times at most. Before the first step one look is enough: tries = 1.
-async function see({ api, tell, pause }, key, good, why, more, tries = 3) {
-  tell(key, { state: 'run' }); let data, left;
-  for (let n = 0; n < tries; n++) { if (n) await pause(EVERY); try { data = await api.read(); } catch (e) { if (e.why === 'ended' || n === tries - 1) { tell(key, { state: 'bad' }); throw stop(e.why === 'ended' ? 'ended' : 'unread', { key, ...more }); } continue; } left = good(data); if (!left.length) { tell(key, { state: 'ok' }); return data; } }
-  tell(key, { state: 'bad' }); throw stop(why, { key, left, data, ...more });
+// Reads the live rows, or the lines of AutoInvoice, until they show what the job did, three times at most. Before the first step one look is enough: tries = 1.
+async function see({ api, tell, pause }, key, good, why, more, tries = 3, from = 'read') {
+  tell(key, { state: 'run' }); let data, left; const bad = (w, o) => { tell(key, { state: 'bad' }); throw stop(w, { key, ...o, ...more }); };
+  for (let n = 0; n < tries; n++) {
+    if (n) await pause(EVERY);
+    try { data = await api[from](); } catch (e) { if (e.why === 'ended') bad('ended'); if (from === 'lines' && e.why === 'denied') bad(key === 'start' ? 'nolines' : 'denied', { text: e.text }); if (n === tries - 1) bad('unread'); continue; }
+    left = good(data); if (!left.length) { tell(key, { state: 'ok' }); return data; }
+  }
+  bad(why, { left, ...(from === 'read' ? { data } : {}) });
 }
 
 const holdKey = (x) => `hold ${x.leaseId} ${x.due}`, approveKey = (x) => `approve ${x.leaseId} ${x.due}`;
 export const convertSteps = (chosen, rows) => [{ key: 'start', name: 'start' }, ...holdPlan(chosen, rows).map((x) => ({ key: holdKey(x), name: 'hold', lease: x.lease, due: x.due })), ...(chosen.some((r) => r.state === 'hold') ? [{ key: 'held', name: 'held' }] : []), ...['upload', 'load', 'import', 'check'].map((k) => ({ key: k, name: k }))];
-export const approveSteps = (groups) => [{ key: 'start', name: 'start' }, ...groups.map((x) => ({ key: approveKey(x), name: 'approve', lease: x.lease, due: x.due })), { key: 'check', name: 'check' }];
+const LAST = ['lines', 'tax', 'invoice', 'made'], named = (k) => ({ key: k, name: k });
+export const approveSteps = (groups) => [named('start'), ...groups.map((x) => ({ key: approveKey(x), name: 'approve', lease: x.lease, due: x.due })), ...['approved', ...LAST].map(named)];
+export const finishSteps = () => ['start', ...LAST].map(named);
+// A run that stopped at one of these steps left payments that are approved, and maybe not invoiced. finish() goes on from there.
+export const isLast = (key) => LAST.includes(key);
 
 // Action 1: hold what is not held, then make the pound payments. chosen = the rows that the person saw and confirmed, typed = the manual rates.
 export async function convert({ chosen, typed, api, tell, pause = wait, at = new Date() }) {
@@ -57,15 +66,43 @@ export async function convert({ chosen, typed, api, tell, pause = wait, at = new
   return see(o, 'check', (d) => now(d).mine.map((r, i) => !['made', 'done'].includes(r?.state) && chosen[i].number).filter(Boolean), 'missing', { id: importId });
 }
 
-// Action 2: approve the reviewed pound payments, export them to Receivables and start AutoInvoice. groups = the ones of approvals() that the person confirmed,
+// Action 2: approve the reviewed pound payments, export them to Receivables, write their tax code and make the invoices. groups = the ones of approvals() that the person confirmed,
 // typed = the manual rates, because a pound payment made at a far rate is only found with them.
+// Fusion drops the tax code of a pound payment on its way to AutoInvoice, so the export does not start AutoInvoice: the code is written on the lines first.
 export async function approve({ groups, typed, api, tell, pause = wait }) {
-  const o = { api, tell, pause }, seen = (x) => [x.key, x.pounds, x.made.map((m) => m.id).sort(), x.inTheWay].join('|'), ids = new Set(groups.flatMap((x) => x.made.map((m) => m.id))), dollars = new Set(groups.flatMap((x) => x.dollars));
+  const o = { api, tell, pause }, seen = (x) => JSON.stringify([x.key, [...x.items].sort((a, b) => a.id.localeCompare(b.id)), x.inTheWay]), items = groups.flatMap((x) => x.items), ids = new Set(items.map((x) => x.id)), dollars = new Set(groups.flatMap((x) => x.dollars));
   if (!groups.length || groups.some((x) => x.inTheWay.length)) throw stop('input');
+  // first of all: this account can read the lines of AutoInvoice, and nothing of another payment waits there on these days
+  await see(o, 'start', (l) => others(l, [], groups.map((x) => x.due)), 'foreign', {}, 1, 'lines');
   await see(o, 'start', (d) => { const all = approvals(d, preview(d, typed)); return groups.filter((x) => { const y = all.find((g) => g.key === x.key); return !y || seen(y) !== seen(x); }).map((x) => x.lease); }, 'changed', {}, 1);
   for (const x of groups) await follow(o, approveKey(x), await send(o, approveKey(x), 'approve', { leaseId: x.leaseId, due: x.due }));
-  // nobody knows yet if this job can also release a payment on hold, so the dollar payments are looked at again, and first
-  const data = await see(o, 'check', (d) => d.made.filter((m) => ids.has(m.id) && !/^(APPROVED|PROCESSED)/.test(m.approval)).map((m) => m.number), 'notapproved').catch((e) => { throw e.data ? released(e.data) || e : e; });
-  const bad = released(data); if (bad) { tell('check', { state: 'bad' }); throw bad; } return data;
-  function released(d) { const left = [...dollars].filter((id) => { const x = d.dollars.find((i) => i.id === id); return !x || !isHeld(x); }); return left.length ? stop('released', { key: 'check', left: left.map((id) => d.dollars.find((i) => i.id === id)?.number || id), data: d }) : null; }
+  // nobody knows yet if this job can also release a payment on hold, so the dollar payments are looked at again, before any invoice
+  const data = await see(o, 'approved', (d) => d.made.filter((m) => ids.has(m.id) && !/^(APPROVED|PROCESSED)/.test(m.approval)).map((m) => m.number), 'notapproved').catch((e) => { throw e.data ? released(e.data) || e : e; });
+  const bad = released(data); if (bad) { tell('approved', { state: 'bad' }); throw bad; }
+  await invoice(o, items);
+  function released(d) { const left = [...dollars].filter((id) => { const x = d.dollars.find((i) => i.id === id); return !x || !isHeld(x); }); return left.length ? stop('released', { key: 'approved', left: left.map((id) => d.dollars.find((i) => i.id === id)?.number || id), data: d }) : null; }
+}
+
+// Action 3: the rest of an approval that stopped on its way. items = itemOf of the payments that wait. Nothing is approved again.
+export async function finish({ items, typed, api, tell, pause = wait }) {
+  const o = { api, tell, pause }, same = JSON.stringify; if (!items.length) throw stop('input');
+  const lines = await see(o, 'start', () => [], '', {}, 3, 'lines');
+  await see(o, 'start', (d) => { const now = preview(d, typed, lines).filter((r) => r.waits).map((r) => same(itemOf(r))); return items.filter((x) => !now.includes(same(x))).map((x) => x.number); }, 'changed', {}, 1);
+  await invoice(o, items);
+}
+
+// From the lines in AutoInvoice to the invoices. AutoInvoice starts only when every payment has its one line, every line has its tax code, and nothing else waits on the same days.
+async function invoice(o, items) {
+  const { api, tell } = o, left = (list, wrong) => items.filter((x) => wrong(lineOf(list, x), x)).map((x) => x.number), coded = (l, x) => !x.code || l.code === x.code;
+  const list = await see(o, 'lines', (l) => left(l, (y) => !y), 'noline', {}, 5, 'lines'); tell('tax', { state: 'run' });
+  for (const x of items) {
+    const l = lineOf(list, x); if (coded(l, x)) continue;          // no code to write, or it is there already
+    // a lost answer does not stop the run here: the lines are read again below, and they tell if the code is there
+    try { await api.send('tax', { line: l.id, code: x.code }); } catch (e) { if (e.why && e.why !== 'unreachable') { tell('tax', { state: 'bad' }); throw stop(e.why, { key: 'tax', left: [x.number], text: e.text }); } }
+  }
+  const ready = await see(o, 'tax', (l) => left(l, (y, x) => !y || !coded(y, x)), 'nocode', {}, 3, 'lines'), days = [...new Set(items.map((x) => lineOf(ready, x).date))].sort(), more = others(ready, items, days);
+  if (more.length) { tell('invoice', { state: 'bad' }); throw stop('foreign', { key: 'invoice', left: more }); }
+  for (const date of days) await follow(o, 'invoice', await send(o, 'invoice', 'invoice', { date }));
+  // this job ends well also when it refuses a line, and a refused line stays there
+  await see(o, 'made', (l) => items.filter((x) => l.some((y) => numberOf(y) === x.number)).map((x) => x.number), 'uninvoiced', {}, 3, 'lines');
 }
